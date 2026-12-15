@@ -135,3 +135,4 @@ Po analizie pełnego przebiegu oczekuj **30 grup** i **0 odstępstw**. Sprawdź 
 - [Raport z eksperymentu](RAPORT.md)
 - [Metodyka benchmarku](BENCHMARK.md)
 - [Eksport raportu do PDF](CONTRIBUTING.md#7-eksport-raportu-przez-pandoc)
+- [Audyt innego projektu](./REVIEW_OF_OTHER_PROJECT.md)
