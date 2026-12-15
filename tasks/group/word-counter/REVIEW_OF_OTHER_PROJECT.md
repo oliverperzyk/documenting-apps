@@ -75,7 +75,7 @@ Za decyzje odpowiadają autorzy projektu. Każde ustalenie pozostaje otwarte do 
 
 ## Kompletność i obrona
 
-Raport opisuje cel, algorytm i metodę oraz zawiera tabelę wyników, analizę i ograniczenia. W paczce brakuje zamrożonego planu E01 z hipotezą i kryterium decyzji, manifestu danych, dziennika pracy, zapisu użycia AI oraz materiałów do obrony. Jedyny PDF to instrukcja audytu. Wyniki pozwalają ocenić wpływ miejsca wykrycia błędu na skanowanie. Do oceny hipotezy na warunkach ustalonych przed pomiarem potrzebne jest kryterium z planu eksperymentu.
+Raport opisuje cel, algorytm i metodę oraz zawiera tabelę wyników, analizę i ograniczenia. W paczce brakuje zamrożonego planu E01 z hipotezą i kryterium decyzji, manifestu danych, dziennika pracy, zapisu użycia AI oraz materiałów do obrony. Wyniki pozwalają ocenić wpływ miejsca wykrycia błędu na skanowanie. Do oceny hipotezy na warunkach ustalonych przed pomiarem potrzebne jest kryterium z planu eksperymentu.
 
 1. Z jakich danych można odtworzyć średnią dla poprawnego pliku w Javie na Windows i jak sprawdzić poprawność tych prób?
 2. Dlaczego środkowy przypadek jest wykrywany 13 znaków po podmianie, a końcowy dopiero po zakończeniu skanowania?
