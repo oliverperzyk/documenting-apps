@@ -203,7 +203,11 @@ class AnalysisTests(unittest.TestCase):
     @unittest.skipUnless(find_spec("matplotlib"), "requires the analysis dependencies")
     def test_plots_show_every_variant_and_duplicate_input(self):
         """Sprawdza wykresy wszystkich wariantów i osobny wpis dla dodatkowego pliku."""
-        from matplotlib.figure import Figure
+        import matplotlib
+
+        matplotlib.use("Agg")
+        # Pyplot podczas importu odczytuje docstring oryginalnej metody Figure.savefig.
+        from matplotlib import pyplot
 
         def capture(fig, path, **_kwargs):
             """Zachowuje osie obu wykresów do sprawdzenia bez zapisu PNG."""
@@ -233,7 +237,7 @@ class AnalysisTests(unittest.TestCase):
             with (
                 self.subTest(variants=variants),
                 tempfile.TemporaryDirectory() as directory,
-                patch.object(Figure, "savefig", capture),
+                patch.object(pyplot.Figure, "savefig", capture),
             ):
                 Analyze.plots(stats, Analyze.DEFAULT_RUN, Path(directory))
                 self.assertEqual([len(ax.lines) for ax in trends], [variants, variants])
