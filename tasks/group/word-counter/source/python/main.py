@@ -53,7 +53,8 @@ class Solution:
             text: Tekst wczytany przed pomiarem.
 
         Returns:
-            Liczba słów i czas samego zliczania w nanosekundach.
+            Obiekt BenchmarkResult z liczbą słów i czasem samego
+            zliczania w nanosekundach.
         """
         start: int = time.perf_counter_ns()
         count: int = Solution.countWords(text)

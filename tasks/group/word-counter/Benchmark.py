@@ -1,4 +1,4 @@
-"""Sequential, validated benchmark of the C++ and Python word counters."""
+"""Mierzy czas działania liczników słów w C++ i Pythonie oraz sprawdza ich wyniki."""
 
 import argparse
 import csv
@@ -55,6 +55,8 @@ def write_json(path, value):
         value: Wartość, którą można zapisać w formacie JSON.
 
     Raises:
+        TypeError: Gdy obiektu nie można zapisać w formacie JSON.
+        ValueError: Gdy zapisywana struktura zawiera odwołanie cykliczne.
         OSError: Gdy nie można zapisać pliku tymczasowego lub przenieść go.
     """
     temporary = path.with_suffix(".tmp")
@@ -70,8 +72,9 @@ def sha256(data):
 def load_datasets(data_dir, snapshot_dir=None):
     """Wczytuje i weryfikuje pliki z manifestów w katalogu danych.
 
-    Sprawdza unikalność identyfikatorów, kodowanie ASCII, rozmiar,
-    sumę SHA-256 i oczekiwaną liczbę słów.
+    Sprawdza unikalność identyfikatorów i poprawność metadanych, w tym
+    oczekiwanej liczby słów. Sprawdza kodowanie ASCII, rozmiar i sumę
+    SHA-256 bajtów plików benchmarkowych.
 
     Args:
         data_dir: Obiekt Path wskazujący katalog przeszukiwany rekurencyjnie
@@ -83,10 +86,9 @@ def load_datasets(data_dir, snapshot_dir=None):
         według rozmiaru, a następnie identyfikatora względem data_dir.
 
     Raises:
-        OSError: Gdy nie można odczytać manifestu lub pliku danych.
+        OSError: Gdy nie można odczytać manifestu lub danych albo zapisać kopii.
         ValueError: Gdy brakuje manifestów lub wpisów, dane są niepoprawne
             albo ścieżka pliku prowadzi poza katalog danych.
-        KeyError: Gdy w manifeście brakuje wymaganego pola.
     """
     datasets = []
     seen = set()
@@ -213,7 +215,16 @@ def measure(command, expected, timeout=TIMEOUT):
 
 
 def compile_command(compiler, binary):
-    """Zwraca polecenie kompilacji używane także w metadanych."""
+    """Buduje polecenie kompilacji licznika C++ używane także w metadanych.
+
+    Args:
+        compiler: Nazwa lub ścieżka programu kompilatora.
+        binary: Obiekt Path wskazujący docelowy plik wykonywalny.
+
+    Returns:
+        Lista argumentów z nazwą kompilatora, flagami, ścieżką źródła
+        i bezwzględną ścieżką pliku wynikowego.
+    """
     return [compiler, *FLAGS, "source/cpp/main.cpp", "-o", str(binary.absolute())]
 
 
@@ -324,8 +335,9 @@ def run(args, root=ROOT):
     """Przeprowadza benchmark w osobnym katalogu przebiegu.
 
     Dla każdego pliku liczniki działają kolejno w osobnych procesach. C++
-    jest pierwszy w próbach nieparzystych, a Python w parzystych. Kolejne
-    etapy zapisują metadata.json, compilation.log, plik wykonywalny C++,
+    jest pierwszy w próbach nieparzystych, a Python w parzystych. Oba
+    liczniki czytają zweryfikowane kopie danych z podkatalogu inputs.
+    Przebieg zapisuje metadata.json, compilation.log, plik wykonywalny C++,
     measurements.csv i summary.json. Odrzucenia trafiają do errors.jsonl.
 
     Args:
@@ -336,7 +348,6 @@ def run(args, root=ROOT):
     Returns:
         Kod 0 po kompletnym przebiegu bez odrzuceń, 1 przy odrzuceniach lub
         obsłużonym błędzie albo 130 po obsłużonym przerwaniu.
-
     """
     run_dir = None
     metadata = {

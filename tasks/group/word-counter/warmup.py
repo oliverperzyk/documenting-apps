@@ -7,6 +7,17 @@ from source.python.main import Solution
 
 
 def main() -> None:
+    """Wypisuje medianę czasu zliczania słów w dołączonym pliku ASCII.
+
+    Wczytuje plik przed pomiarem. Wykonuje pięć wywołań rozgrzewkowych
+    bez pomiaru czasu, a następnie 30 mierzonych prób w tym samym
+    procesie. Sprawdza, czy każda mierzona próba zwróciła 6498 słów.
+
+    Raises:
+        OSError: Gdy nie można odczytać pliku.
+        UnicodeDecodeError: Gdy plik zawiera bajty spoza ASCII.
+        SystemExit: Gdy próba zwróci inną liczbę słów niż oczekiwana.
+    """
     input_path = Path(__file__).resolve().parent / "data/100000B_seed42/long_dense_mixed_100000.txt"
     text = input_path.read_bytes().decode("ascii")
     expected_words = 6498

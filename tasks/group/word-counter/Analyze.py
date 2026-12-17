@@ -1,4 +1,4 @@
-"""Validate a benchmark run and produce reproducible statistics and PNG plots."""
+"""Sprawdza wyniki benchmarku oraz tworzy statystyki i wykresy PNG."""
 
 import argparse
 import csv
@@ -31,7 +31,19 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def relative_path(root, name):
-    """Rozwiązuje zapisaną ścieżkę względną wewnątrz katalogu przebiegu, danych lub projektu."""
+    """Wyznacza bezwzględną ścieżkę na podstawie wpisu z metadanych.
+
+    Args:
+        root: Katalog, względem którego zapisana jest ścieżka.
+        name: Względna ścieżka zapisana w metadanych.
+
+    Returns:
+        Obiekt Path po rozwiązaniu dowiązań symbolicznych.
+
+    Raises:
+        ValueError: Gdy ścieżka jest pusta, bezwzględna, zawiera segment
+            „..”, wskazuje bieżący katalog („.”) lub prowadzi poza root.
+    """
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f"Niepoprawna ścieżka w metadanych: {name!r}")
     relative = Path(name)
@@ -44,7 +56,17 @@ def relative_path(root, name):
 
 
 def validate_plan(metadata, summary):
-    """Sprawdza strukturę planu i podsumowania przed przetworzeniem CSV."""
+    """Sprawdza strukturę planu i podsumowania przed analizą pomiarów.
+
+    Args:
+        metadata: Słownik z liczbą powtórzeń, jednostką czasu, opisami
+            plików wejściowych i statusem przebiegu.
+        summary: Słownik ze statusem, licznikami ogólnymi i licznikami
+            dla poszczególnych par język–plik.
+
+    Raises:
+        ValueError: Gdy brakuje wymaganych pól lub ich wartości są niepoprawne.
+    """
     if not isinstance(metadata, dict) or not isinstance(summary, dict):
         raise ValueError("Metadane i podsumowanie muszą być obiektami JSON")
     repetitions = metadata.get("repetitions")
@@ -116,9 +138,10 @@ def analyze(run_dir):
 
     Raises:
         OSError: Gdy nie można odczytać plików przebiegu.
-        ValueError: Gdy JSON jest niepoprawny, w CSV brakuje wymaganych
-            kolumn lub metadane zawierają błędny plan albo duplikaty ID.
-        KeyError: Gdy w metadanych lub podsumowaniu brakuje wymaganego pola.
+        ValueError: Gdy JSON jest niepoprawny, brakuje wymaganych kolumn CSV,
+            kolumny się powtarzają, plan lub podsumowanie są błędne albo
+            identyfikatory danych w metadanych się powtarzają.
+        csv.Error: Gdy parser CSV nie może przetworzyć pliku pomiarów.
     """
     metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -310,6 +333,7 @@ def provenance(run_dir, data_dir=None):
     Args:
         run_dir: Obiekt Path wskazujący katalog przebiegu.
         data_dir: Katalog danych dla starszych przebiegów bez kopii wejścia.
+            Domyślnie używany jest katalog data w projekcie.
 
     Returns:
         Słownik z sumą SHA-256 pliku measurements.csv, porównaniem zapisanych
@@ -317,7 +341,8 @@ def provenance(run_dir, data_dir=None):
 
     Raises:
         OSError: Gdy nie można odczytać metadanych, pomiarów lub plików.
-        ValueError: Gdy metadane nie zawierają poprawnego JSON.
+        ValueError: Gdy metadane zawierają niepoprawny JSON, błędne sumy
+            SHA-256 źródeł lub niedozwolone ścieżki.
         KeyError: Gdy w metadanych brakuje wymaganych pól.
     """
     meta = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
@@ -354,7 +379,16 @@ def provenance(run_dir, data_dir=None):
 
 
 def plot_source(run_dir):
-    """Zwraca ścieżkę do CSV, również dla przebiegu na innym dysku."""
+    """Przygotowuje podpis źródła danych pod wykresami.
+
+    Args:
+        run_dir: Katalog przebiegu zawierający plik measurements.csv.
+
+    Returns:
+        Ścieżka do measurements.csv jako napis z ukośnikami „/”.
+        Dla przebiegu na tym samym dysku jest względna wobec katalogu
+        projektu. Dla przebiegu na innym dysku jest bezwzględna.
+    """
     measurements = (run_dir / "measurements.csv").resolve()
     try:
         return Path(os.path.relpath(measurements, ROOT)).as_posix()

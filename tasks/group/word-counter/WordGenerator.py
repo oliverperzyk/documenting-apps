@@ -1,3 +1,5 @@
+"""Generuje powtarzalne dane ASCII i manifest dla benchmarku licznika słów."""
+
 import argparse
 import hashlib
 import json
@@ -8,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 
 class WordGenerator:
-    """Tworzy wspolne dane dla implementacji C++ i Python oraz oczekiwane wyniki."""
+    """Tworzy dane dla liczników w C++ i Pythonie oraz zapisuje oczekiwane wyniki."""
 
     # Lokalna kopia 250 slow pobranych z first20hours/google-10000-english.
     # Pochodzenie, sposob wyboru i hash pobranej listy sa zapisane obok slow.
@@ -39,17 +41,17 @@ class WordGenerator:
 
     @staticmethod
     def positive_size(value: str) -> int:
-        """
-        Odrzuca niepoprawny rozmiar przed utworzeniem plików.
+        """Przekształca argument w dodatnią liczbę bajtów.
 
         Args:
-            value - tekstowa wartość argumentu określającego rozmiar pliku w bajtach.
+            value: Napis określający rozmiar pliku w bajtach.
 
         Returns:
             Dodatnia liczba całkowita określająca rozmiar pliku w bajtach.
 
         Raises:
-            argparse.ArgumentTypeError - jeśli wartość nie jest liczbą całkowitą większą od zera.
+            argparse.ArgumentTypeError: Gdy podana wartość nie jest
+                dodatnią liczbą całkowitą.
         """
         try:
             size = int(value)
@@ -63,19 +65,22 @@ class WordGenerator:
     def build_text(
         size: int, words: Sequence[str], gap: int, separators: bytes, rng: random.Random
     ) -> tuple[bytes, int]:
-        """
-        Buduje tekst z pełnych słów i zlicza je podczas dodawania.
+        """Buduje tekst z pełnych słów i zlicza je podczas dodawania.
+
+        Gdy w pozostałym miejscu nie mieści się żadne słowo, wypełnia
+        je separatorami z tego samego cyklu.
 
         Args:
-            size - docelowa długość tekstu w bajtach; liczba nieujemna.
-            words - niepusta lista lub inna sekwencja niepustych słów ASCII bez separatorów.
-            gap - dodatnia liczba separatorów dodawanych po każdym słowie, o ile wystarczy miejsca.
-            separators - niepusty cykl bajtów separatorów: spacji, tabulatorów lub LF.
-            rng - generator liczb pseudolosowych używany do wyboru słów.
+            size: Nieujemna długość tekstu w bajtach.
+            words: Niepusta sekwencja niepustych słów ASCII bez separatorów.
+            gap: Dodatnia liczba separatorów po każdym słowie, o ile
+                wystarczy na nie miejsca.
+            separators: Niepusty cykl bajtów separatorów złożony ze spacji,
+                tabulatorów lub znaków LF.
+            rng: Generator liczb pseudolosowych używany do wyboru słów.
 
         Returns:
-            Para zawierająca tekst jako bytes o długości size oraz oczekiwaną liczbę słów.
-            Miejsce, w którym nie mieści się pełne słowo, zostaje wypełnione separatorami.
+            Krotka z tekstem jako bytes o długości size i liczbą dodanych słów.
         """
         vocabulary = tuple(word.encode("ascii") for word in words)
         shortest = min(map(len, vocabulary))
@@ -85,11 +90,10 @@ class WordGenerator:
         separator_position = 0
 
         def append_separators(count: int) -> None:
-            """
-            Dopisuje separatory do budowanego tekstu, kontynuując ich cykl.
+            """Dopisuje separatory do tekstu od bieżącej pozycji w cyklu.
 
             Args:
-                count - liczba bajtów separatorów do dopisania.
+                count: Liczba bajtów separatorów do dopisania.
             """
             nonlocal separator_position
             for _ in range(count):
@@ -111,14 +115,16 @@ class WordGenerator:
 
     @classmethod
     def generate(cls, output_dir: Path, sizes: Sequence[int], seed: int) -> dict:
-        """
-        Zapisuje pliki benchmarkowe, przypadki kontrolne i manifest bieżącego zestawu.
+        """Zapisuje pliki benchmarkowe, przypadki kontrolne i manifest.
+
+        Przenosi zestaw z katalogu tymczasowego do docelowego po zapisaniu
+        wszystkich plików.
 
         Args:
-            output_dir - nowy katalog docelowy.
-            sizes - niepusta sekwencja dodatnich rozmiarów plików benchmarkowych w bajtach.
+            output_dir: Ścieżka do nowego katalogu docelowego.
+            sizes: Niepusta sekwencja dodatnich rozmiarów plików w bajtach.
                 Powtórzenia są usuwane, a rozmiary sortowane rosnąco.
-            seed - ziarno losowania zapewniające powtarzalność danych dla tych samych parametrów.
+            seed: Ziarno losowania zapewniające powtarzalność danych.
 
         Returns:
             Słownik manifestu zawierający konfigurację, słowniki, warianty i listę plików
@@ -126,8 +132,10 @@ class WordGenerator:
             Ten sam manifest zostaje zapisany w pliku manifest.json.
 
         Raises:
-            ValueError - jeśli rozmiary lub metadane słownika są niepoprawne.
-            OSError - jeśli nie można utworzyć katalogu lub zapisać plików.
+            ValueError: Gdy rozmiary lub metadane słownika są niepoprawne.
+            FileExistsError: Gdy ścieżka docelowa jest już zajęta.
+            OSError: Gdy nie można utworzyć katalogu, zapisać plików
+                lub przenieść gotowego zestawu.
         """
         if not sizes or any(size <= 0 for size in sizes):
             raise ValueError("Podaj co najmniej jeden dodatni rozmiar.")
@@ -154,18 +162,34 @@ class WordGenerator:
 
     @classmethod
     def _write_dataset(cls, output_dir: Path, sizes: Sequence[int], seed: int, source: dict) -> dict:
-        """Zapisuje kompletny zestaw w katalogu tymczasowym."""
+        """Zapisuje wszystkie pliki zestawu w katalogu tymczasowym.
+
+        Args:
+            output_dir: Istniejący katalog tymczasowy na pliki zestawu.
+            sizes: Unikalne, posortowane rozmiary plików w bajtach.
+            seed: Ziarno, z którego wyznaczane są ziarna poszczególnych plików.
+            source: Zweryfikowane metadane źródła słownika.
+
+        Returns:
+            Słownik zapisany w pliku manifest.json.
+
+        Raises:
+            OSError: Gdy nie można zapisać pliku danych lub manifestu.
+        """
         records = []
 
         def save(name: str, data: bytes, expected: int, **metadata: object) -> None:
-            """
-            Zapisuje pojedynczy plik i dodaje jego opis do listy rekordów manifestu.
+            """Zapisuje plik i dodaje do manifestu jego rozmiar i sumę SHA-256.
 
             Args:
-                name - nazwa pliku w katalogu output_dir.
-                data - bajty przeznaczone do zapisania w pliku.
-                expected - oczekiwana liczba słów w danych.
-                **metadata - dodatkowe pola rekordu, np. rodzaj danych i nazwa wariantu.
+                name: Nazwa pliku w katalogu output_dir.
+                data: Bajty przeznaczone do zapisania w pliku.
+                expected: Oczekiwana liczba słów w danych.
+                **metadata: Dodatkowe pola rekordu, takie jak rodzaj
+                    danych i nazwa wariantu.
+
+            Raises:
+                OSError: Gdy nie można zapisać pliku.
             """
             (output_dir / name).write_bytes(data)
             records.append(
@@ -215,16 +239,16 @@ class WordGenerator:
 
     @classmethod
     def init(cls, argv: Sequence[str] | None = None) -> None:
-        """
-        Odczytuje argumenty, uruchamia generator i wypisuje podsumowanie.
+        """Odczytuje argumenty, uruchamia generator i wypisuje podsumowanie.
 
         Args:
-            argv - argumenty wiersza poleceń bez nazwy skryptu; None oznacza użycie
-                argumentów procesu. Obsługuje --output-dir, --sizes oraz --seed.
+            argv: Argumenty wiersza poleceń bez nazwy skryptu. Wartość None
+                oznacza użycie argumentów procesu. Dostępne opcje to
+                --output-dir, --sizes oraz --seed.
 
         Raises:
-            SystemExit - po wyświetleniu pomocy (kod 0), przy błędzie argumentów (kod 2)
-                lub błędzie zapisu danych (kod 1).
+            SystemExit: Kod 0 po wyświetleniu pomocy, 2 przy błędzie
+                argumentów albo 1 przy błędzie generowania danych.
         """
         parser = argparse.ArgumentParser(description="Generator plikow ASCII do benchmarku licznika slow.")
         parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent / "generated-data")

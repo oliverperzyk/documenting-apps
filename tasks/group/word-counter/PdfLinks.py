@@ -32,8 +32,8 @@ class PdfLinks:
     def formatCode(text: str) -> dict:
         r"""Formatuje kod śródtekstowy krojem o stałej szerokości.
 
-        Zachowuje spacje za pomocą \hspace* i stosuje \seqsplit do łamania
-        ciągów bez spacji.
+        Dla tekstu zawierającego spacje zastępuje je poleceniem \hspace*.
+        Tekst bez spacji umieszcza w \seqsplit, aby dało się go łamać.
 
         Args:
             text: Tekst kodu z węzła Code Pandoca.
@@ -70,7 +70,7 @@ class PdfLinks:
         """Przekształca węzły Pandoca rekurencyjnie.
 
         Aktualizuje cele odnośników, formatuje kod śródtekstowy i zamienia
-        samodzielny węzeł tekstowy 10⁻⁸ na wzór śródtekstowy.
+        węzeł tekstowy o treści dokładnie 10⁻⁸ na wzór śródtekstowy.
 
         Args:
             element: Słownik, lista lub wartość skalarna z dokumentu JSON.

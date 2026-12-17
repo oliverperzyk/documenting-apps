@@ -1,3 +1,5 @@
+"""Sprawdza powtarzalność generatora i zapis gotowych zestawów danych."""
+
 import hashlib
 import json
 import re
@@ -11,7 +13,10 @@ from WordGenerator import WordGenerator
 
 
 class GeneratorTests(unittest.TestCase):
+    """Testuje odtwarzanie dołączonych danych i obsługę błędów zapisu."""
+
     def test_published_seeds_reproduce_archived_bytes(self):
+        """Sprawdza powtarzalność manifestów i zgodność danych z dołączonymi plikami."""
         project = Path(__file__).resolve().parents[1]
         for size, seed in ((1000, 14), (100000, 42), (1000000, 2026)):
             name = f"{size}B_seed{seed}"
@@ -39,6 +44,7 @@ class GeneratorTests(unittest.TestCase):
                     self.assertEqual((first / entry["file"]).read_bytes(), (bundled / entry["file"]).read_bytes())
 
     def test_failed_generation_does_not_publish(self):
+        """Sprawdza, czy po błędzie generowania zestaw nie pojawia się na dysku."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = root / "dataset"
@@ -51,6 +57,7 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [])
 
     def test_existing_destination_is_unchanged(self):
+        """Sprawdza, czy generator odrzuca zajętą ścieżkę i zachowuje istniejący plik."""
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)
             marker = output / "keep.txt"

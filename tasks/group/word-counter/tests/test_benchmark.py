@@ -1,3 +1,5 @@
+"""Sprawdza przebieg benchmarku i zgodność liczników słów w C++ i Pythonie."""
+
 import argparse
 import contextlib
 import csv
@@ -19,18 +21,33 @@ from WordGenerator import WordGenerator
 
 
 class BenchmarkTests(unittest.TestCase):
+    """Testuje walidację pojedynczych prób i zapis pełnego przebiegu."""
+
     def execute(self, code, expected=1, **kwargs):
+        """Mierzy próbę z poleceniem testowym uruchomionym w Pythonie.
+
+        Args:
+            code: Kod przekazywany interpreterowi przez opcję -c.
+            expected: Oczekiwana liczba słów w wyniku polecenia.
+            **kwargs: Dodatkowe argumenty przekazywane do Benchmark.measure.
+
+        Returns:
+            Wynik próby i dane diagnostyczne procesu z Benchmark.measure.
+        """
         return benchmark.measure([sys.executable, "-c", code], expected, **kwargs)
 
     def test_valid_and_zero_time(self):
+        """Sprawdza, czy poprawny wynik z czasem 0 ns jest akceptowany."""
         row, _ = self.execute("print('Ilość znalezionych słów: 1; (czas: 0 ns)')")
         self.assertEqual((row["status"], row["elapsed"]), ("valid", 0))
 
     def test_wrong_result_keeps_time(self):
+        """Sprawdza zachowanie czasu i odczytanej liczby słów po odrzuceniu próby."""
         row, _ = self.execute("print('Ilość znalezionych słów: 2; (czas: 42 ns)')")
         self.assertEqual((row["status"], row["actual_words"], row["elapsed"]), ("wrong_result", 2, 42))
 
     def test_line_terminators_and_stderr(self):
+        """Sprawdza, czy wynik wymaga pojedynczego zakończenia LF lub CRLF i pustego stderr."""
         line = "Ilość znalezionych słów: 1; (czas: 7 ns)".encode("utf-8")
         for ending, status in (
             (b"\n", "valid"),
@@ -48,11 +65,13 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(row["status"], "invalid_output")
 
     def test_capture_uses_utf8_under_legacy_environment(self):
+        """Sprawdza odczyt wyniku UTF-8 przy ustawieniu PYTHONIOENCODING na ASCII."""
         with patch.dict(os.environ, PYTHONIOENCODING="ascii"):
             row, _ = self.execute("print('Ilość znalezionych słów: 1; (czas: 7 ns)')")
         self.assertEqual(row["status"], "valid")
 
     def test_invalid_output(self):
+        """Sprawdza odrzucanie niepoprawnych wierszy wyniku, w tym ujemnego czasu."""
         for output in (
             "hello",
             "Ilość znalezionych słów: 1; (czas: -1 ns)",
@@ -64,19 +83,23 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(row["elapsed"], "")
 
     def test_runtime_error(self):
+        """Sprawdza klasyfikację błędu procesu i zachowanie komunikatu ze stderr."""
         row, diagnostic = self.execute("import sys; print('failure', file=sys.stderr); sys.exit(2)")
         self.assertEqual(row["status"], "runtime_error")
         self.assertIn("failure", diagnostic["stderr"])
 
     def test_missing_executable(self):
+        """Sprawdza status próby, gdy nie można uruchomić programu."""
         row, _ = benchmark.measure(["/nonexistent-word-counter-executable"], 1)
         self.assertEqual(row["status"], "runtime_error")
 
     def test_timeout(self):
+        """Sprawdza status próby po przekroczeniu limitu czasu."""
         row, _ = self.execute("import time; time.sleep(2)", timeout=0.05)
         self.assertEqual(row["status"], "timeout")
 
     def test_failed_compilation_removes_old_binary(self):
+        """Sprawdza usunięcie starego pliku wykonywalnego i zapis błędu kompilacji."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / benchmark.BINARY_NAME
@@ -92,6 +115,15 @@ class BenchmarkTests(unittest.TestCase):
             self.assertIn("compile failed", (root / "compilation.log").read_text())
 
     def make_data(self, root, expected=1):
+        """Tworzy plik testowy ze znakiem CR i pasujący do niego manifest.
+
+        Args:
+            root: Katalog, w którym powstanie podkatalog data.
+            expected: Liczba słów wpisana do manifestu.
+
+        Returns:
+            Obiekt Path wskazujący katalog z danymi i manifestem.
+        """
         data_dir = root / "data"
         data_dir.mkdir()
         (data_dir / "sample.txt").write_bytes(b"Ala\rma")
@@ -110,6 +142,7 @@ class BenchmarkTests(unittest.TestCase):
         return data_dir
 
     def test_integrity_check(self):
+        """Sprawdza, czy plik jest akceptowany przed zmianą zawartości i odrzucany po niej."""
         with tempfile.TemporaryDirectory() as directory:
             data_dir = self.make_data(Path(directory))
             self.assertEqual(len(benchmark.load_datasets(data_dir)), 1)
@@ -118,6 +151,7 @@ class BenchmarkTests(unittest.TestCase):
                 benchmark.load_datasets(data_dir)
 
     def test_invalid_manifest_is_rejected(self):
+        """Sprawdza odrzucanie błędnych pól i manifestu bez plików benchmarkowych."""
         with tempfile.TemporaryDirectory() as directory:
             data_dir = self.make_data(Path(directory))
             manifest_path = data_dir / "manifest.json"
@@ -134,6 +168,7 @@ class BenchmarkTests(unittest.TestCase):
                 benchmark.load_datasets(data_dir)
 
     def test_cli_parity_and_input_errors(self):
+        """Porównuje wyniki obu liczników i ich reakcje na błędne wejście."""
         with tempfile.TemporaryDirectory(prefix="word counter ") as directory:
             root = Path(directory)
             binary = root / benchmark.BINARY_NAME
@@ -163,6 +198,7 @@ class BenchmarkTests(unittest.TestCase):
                         self.assertTrue(diagnostic["stderr"])
 
     def test_benchmark_reads_snapshot_and_analysis_verifies_it(self):
+        """Sprawdza użycie kopii wejścia w pomiarach i w weryfikacji sum danych."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = argparse.Namespace(
@@ -175,6 +211,7 @@ class BenchmarkTests(unittest.TestCase):
             compile_cpp = benchmark.compile_cpp
 
             def edit_original(*values):
+                """Zmienia oryginał po wykonaniu kopii i uruchamia właściwą kompilację."""
                 original.write_bytes(b"Abc\rde")  # Same length and word count.
                 return compile_cpp(*values)
 
@@ -199,6 +236,7 @@ class BenchmarkTests(unittest.TestCase):
             )
 
     def test_rejected_trials_are_saved_and_excluded(self):
+        """Sprawdza zapis odrzuconych prób, ich kolejność i wykluczenie z licznika poprawnych."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # Deliberately wrong expected value: both real programs must return 1.
@@ -225,6 +263,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(len((run_dir / "errors.jsonl").read_text().splitlines()), 4)
 
     def test_build_failure_never_starts_measurements(self):
+        """Sprawdza, czy błąd kompilacji kończy przebieg przed pierwszą próbą."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = argparse.Namespace(
@@ -245,6 +284,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(json.loads((run_dir / "summary.json").read_text())["executed"], 0)
 
     def test_interrupt_preserves_incomplete_summary(self):
+        """Sprawdza, czy przerwanie zwraca kod 130 i zapisuje niepełne podsumowanie."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = argparse.Namespace(
@@ -264,6 +304,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual((summary["status"], summary["executed"], summary["planned"]), ("interrupted", 0, 2))
 
     def test_output_path_failure_has_diagnostic(self):
+        """Sprawdza komunikat błędu, gdy ścieżkę wyników zajmuje zwykły plik."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "existing"
             path.write_bytes(b"keep")
@@ -274,6 +315,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"keep")
 
     def test_output_path_failure_reports_supplied_alias(self):
+        """Sprawdza, czy komunikat uwzględnia podaną ścieżkę i przyczynę błędu."""
         with tempfile.TemporaryDirectory() as directory:
             requested = Path(directory) / "alias" / "existing"
             resolved = Path(directory) / "expanded" / "existing"
@@ -291,6 +333,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(resolved.read_bytes(), b"keep")
 
     def test_optional_cpu_probe_and_finalization_preserve_error(self):
+        """Sprawdza zachowanie błędu kompilacji mimo problemów z odczytem CPU i zapisem."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = argparse.Namespace(
@@ -302,6 +345,7 @@ class BenchmarkTests(unittest.TestCase):
             write_json = benchmark.write_json
 
             def fail_summary(path, value):
+                """Symuluje błąd zapisu summary.json i pozwala zapisywać inne pliki."""
                 if path.name == "summary.json":
                     raise OSError("summary unavailable")
                 write_json(path, value)
