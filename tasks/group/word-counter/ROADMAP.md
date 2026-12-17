@@ -20,7 +20,7 @@ Checklista realizacji [zadania grupowego](assets/TASK.md). Etapy wykonujemy w po
 - [x] Sprawdzić separatory na początku i końcu tekstu, wielokrotne separatory oraz ich mieszanki.
 - [x] Sprawdzić, że inne znaki ASCII, np. CR (`\r`), nie są traktowane jako separatory: `Ala\rma` → `1`.
 
-Przygotowano `WordGenerator.py`, słownik 250 angielskich słów w `assets/english_words.json` oraz 15 plików benchmarkowych w `data/`: po pięć dla 1000, 100000 i 1000000 bajtów, z ziarnami odpowiednio 14, 42 i 2026. Manifesty zawierają konfigurację, oczekiwane liczby słów i SHA-256. Zweryfikowano rozmiary, ASCII, oczekiwane liczby słów, sumy kontrolne oraz powtarzalność generowania. Przypadki kontrolne są zdefiniowane w `WordGenerator.FIXTURES`; uruchomienie ich na implementacjach C++ i Python pozostaje do wykonania. Uwaga z etapu analizy: obecne wywołanie generatora nie kończy zapisu manifestu (`KeyError: source`, brak pola w słowniku); historyczne stwierdzenie powtarzalności nie potwierdza sprawności aktualnej wersji. Istniejące 15 plików jest zgodne z SHA-256 pomiaru; naprawa generatora pozostaje osobnym zadaniem.
+Przygotowano `WordGenerator.py`, słownik 250 słów i 15 plików benchmarkowych. Po uzupełnieniu pochodzenia słownika generator publikuje pełny zestaw z manifestem w nowym katalogu. Testy porównują bajty plików historycznych z wynikami generowania dla ziaren 14, 42 i 2026. Obie implementacje przechodzą przypadki z `WordGenerator.FIXTURES` w teście integracyjnym.
 
 ## 3. Implementacje i kontrola poprawności
 
@@ -45,7 +45,7 @@ Przygotowano `WordGenerator.py`, słownik 250 angielskich słów w `assets/engli
 - [x] Sprawdzić automat na małym zestawie i celowo błędnym wyniku, aby potwierdzić odrzucanie niepoprawnych prób.
 - [x] Wykonać pełny benchmark i zachować wszystkie pomiary w osobnym katalogu przebiegu, bez nadpisywania wcześniejszych wyników.
 
-Automat: `Benchmark.py`; metoda i instrukcja: [BENCHMARK.md](BENCHMARK.md). Przeszło 11 testów automatu, w tym celowo błędny wynik. Mały przebieg: 20/20 poprawnych prób w `results/20261026T184237Z_ec1201df18/`. Pełny przebieg: 900/900 poprawnych prób, bez odrzuceń, w `results/20261026T184323Z_8894299b2b/` (30 prób na każdą parę język–plik, bez rozgrzewek). Na etapie benchmarku odnotowano weryfikację kompletności CSV, kolejności i sum źródeł; aktualna kontrola wykazuje jednak niezgodność SHA-256 C++ i automatu z historycznymi metadanymi (szczegóły w raporcie). Do późniejszych statystyk dopuszczamy wyłącznie wiersze `status == valid`.
+Historyczne przebiegi dały 20/20 poprawnych prób w `results/20261026T184237Z_ec1201df18/` i 900/900 w `results/20261026T184323Z_8894299b2b/`. Obecny automat zachowuje zweryfikowane kopie danych, a macierz CI obejmuje macOS, Linux i Windows. Do statystyk dopuszczamy wyłącznie poprawne, jednoznaczne próby. [Metoda pomiaru](BENCHMARK.md)
 
 ## 5. Analiza i raport Markdown
 
@@ -59,7 +59,7 @@ Automat: `Benchmark.py`; metoda i instrukcja: [BENCHMARK.md](BENCHMARK.md). Prze
 - [x] Dodać wyniki, wykresy, omówienie odrzuconych prób, ograniczenia i wnioski odnoszące się do zebranych danych. Oddzielić obserwacje od przypuszczeń o ich przyczynach.
 - [ ] Udokumentować podział pracy oraz wykorzystanie AI i sposób weryfikacji jej wyników. Sprawdzić, czy materiały nie ujawniają danych osobowych ani prywatnych ścieżek.
 
-Analiza: [RAPORT.md](RAPORT.md), skrypt `Analyze.py`, statystyki i kontrola kompletności w `analysis/`, obrazy w `analysis/images/`. Źródło: nowszy pełny przebieg `20261026T184512Z_7d95f26993` (900/900 poprawnych prób, bez braków i odrzuceń). Przeszło 18 testów automatu i analizy. Aktualne SHA-256 C++ i `Benchmark.py` różnią się od metadanych historycznego pomiaru; raport opisuje to ograniczenie. Ujawniono zakres pomocy AI w tej sesji i sprawdzono prywatność nowych materiałów. Ostatni punkt pozostaje otwarty: nie ma potwierdzonego podziału pracy ani historii wcześniejszego użycia AI.
+Raport korzysta z przebiegu `20261026T184512Z_7d95f26993` (900/900 poprawnych prób). Test porównuje ponownie obliczone statystyki z plikami w `analysis/`. Bieżące SHA-256 źródeł obu liczników i automatu różnią się od historycznych metadanych. Raport opisuje zakres pomocy AI w tej sesji. Nadal otwarte są potwierdzenie podziału pracy i historia wcześniejszego użycia AI. [Raport](RAPORT.md)
 
 ## 6. Eksport PDF i odbiór końcowy
 
@@ -71,4 +71,4 @@ Analiza: [RAPORT.md](RAPORT.md), skrypt `Analyze.py`, statystyki i kontrola komp
 - [x] Sprawdzić komplet oddawanych materiałów: oba programy, automat benchmarku, instrukcja, dane lub generator, testy z oczekiwaniami, surowy CSV, raport MD, obrazy i PDF.
 - [x] Przejść instrukcję na czystym zestawie plików i potwierdzić, że wyniki można odtworzyć, a każdy członek zespołu potrafi wyjaśnić swoją część. (wystarczy przejrzeć na spokojnie materiały dzień przed zajęciami)
 
-Instrukcja: [CONTRIBUTING.md](CONTRIBUTING.md). PDF: [output/pdf/RAPORT.pdf](output/pdf/RAPORT.pdf). Kontrola wszystkich 7 stron, porównanie liczb i obrazów, niezależne przeliczenia oraz lista materiałów: [ODBIOR.md](ODBIOR.md). Generator nadal wymaga naprawy; końcowe potwierdzenie odtwarzalności i wiedzy członków zespołu pozostaje otwarte.
+Pandoc zapisuje PDF w `output/pdf/RAPORT.pdf`. Instrukcja obejmuje eksport, kontrolę wszystkich stron i porównanie materiałów z Markdownem i wynikami. Końcowe potwierdzenie wiedzy członków zespołu pozostaje otwarte. [Eksport i kontrola PDF](CONTRIBUTING.md#7-eksport-raportu-przez-pandoc)

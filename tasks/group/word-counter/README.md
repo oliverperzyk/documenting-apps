@@ -11,7 +11,7 @@ Regulus i Mars porównują czas wykonania tego samego algorytmu liczenia słów 
 | --------------------------- | ------------ | ------------------------------------- | ----------------------------------------------- |
 | Linux, np. Ubuntu 24.04 LTS | Bash         | 3.10+ do benchmarku, 3.11+ do analizy | GCC (`c++`, pakiet `build-essential` na Ubuntu) |
 | macOS                       | Zsh lub Bash | 3.10+ do benchmarku, 3.11+ do analizy | Apple Clang (`c++`, Command Line Tools)         |
-| Windows 11 x64              | PowerShell 7 | 3.11+ z poleceniem `py`               | MinGW-w64 (`g++`, np. MSYS2 UCRT64)             |
+| Windows 11 x64              | PowerShell 7 | 3.10+ do benchmarku, 3.11+ do analizy | MinGW-w64 (`g++`, MSYS2 UCRT64)                 |
 
 Na Ubuntu 24.04 domyślny Python 3.12 wystarcza do analizy. Zainstaluj Git, kompilator i obsługę środowisk wirtualnych. [Informacje o Ubuntu 24.04](https://documentation.ubuntu.com/release-notes/24.04/)
 
@@ -31,6 +31,8 @@ $env:PYTHONUTF8 = "1"
 py -3 --version
 g++ --version
 ```
+
+Jeżeli `py -3 --version` wskazuje niedostępny interpreter, użyj w dalszych poleceniach działającego `python` albo pełnej ścieżki do `python.exe`.
 
 Pobierz repozytorium i przejdź do katalogu projektu. Jeśli masz już lokalną kopię, otwórz w niej `tasks/group/word-counter`. Wszystkie dalsze polecenia wykonuj z tego katalogu.
 
@@ -56,7 +58,7 @@ Na **Windows** wykonaj te kroki w PowerShell.
 
 ```powershell
 New-Item -ItemType Directory -Force out | Out-Null
-g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic .\source\cpp\main.cpp -o .\out\word-counter.exe
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -municode -finput-charset=UTF-8 -fexec-charset=UTF-8 .\source\cpp\main.cpp -o .\out\word-counter.exe
 if ($LASTEXITCODE -ne 0) { throw "Kompilacja C++ nie powiodła się." }
 & .\out\word-counter.exe .\data\1000B_seed14\long_dense_mixed_1000.txt
 py -3 -B .\source\python\main.py .\data\1000B_seed14\long_dense_mixed_1000.txt
@@ -66,14 +68,14 @@ Oba programy powinny zwrócić **65 słów** oraz nieujemny czas w `ns`. Oczekiw
 
 ## 3. Wykonaj benchmark
 
-Na **macOS i Linuxie** uruchom testy i krótki benchmark. Skrypt sam kompiluje C++ i sprawdza rozmiary danych, kodowanie ASCII i sumy SHA-256 według manifestów. Do uruchomienia licznika, testów i benchmarku wystarcza standardowa biblioteka Pythona.
+Na **macOS i Linuxie** uruchom testy i krótki benchmark. Skrypt kompiluje C++, sprawdza rozmiary danych, ASCII i SHA-256 według manifestów, po czym oba liczniki czytają zweryfikowane kopie danych z katalogu przebiegu. Do uruchomienia licznika, benchmarku i testów podstawowych wystarcza standardowa biblioteka Pythona. Test wykresów wymaga Matplotlib.
 
 ```sh
 python3 -B -m unittest discover -s tests -v
 python3 -B Benchmark.py --repetitions 2 --data-dir data/1000B_seed14
 ```
 
-Oczekuj `OK` po 18 testach i statusu `complete` z **20/20 poprawnych prób** po benchmarku. Następnie uruchom pełny pomiar.
+Oczekuj `OK` po testach i statusu `complete` z **20/20 poprawnych prób** po benchmarku. Następnie uruchom pełny pomiar.
 
 ```sh
 python3 -B Benchmark.py
@@ -81,9 +83,15 @@ python3 -B Benchmark.py
 
 Pełny przebieg obejmuje **900 prób** (15 plików o rozmiarach 1000, 100000 i 1000000 B × 2 języki × 30 powtórzeń). Mierzony czas obejmuje liczenie słów i uzyskanie wyniku. Odczyt pliku, start procesu, wypisywanie i sprawdzanie wyniku odbywają się poza pomiarem.
 
-Na **Windows** pomiar pojedynczego pliku uzyskasz z wyjścia obu liczników. Pełny natywny benchmark ma ograniczenie. Skrypt szuka programu `word-counter`, a MinGW-w64 może zapisać `word-counter.exe`, co zatrzymuje przebieg na kontroli pliku po kompilacji. W PowerShell możesz uruchomić testy analizy poleceniem `py -3 -B -m unittest discover -s tests -p test_analysis.py -v` i sprawdzić zapisane wyniki według następnej sekcji. [Ograniczenia natywnego Windows](CONTRIBUTING.md)
+Na **Windows** uruchom te same etapy w PowerShell. Natywny benchmark wybiera `g++` i zapisuje `word-counter.exe`.
 
-Do pomiarów użyj dołączonego `data/`. W bieżącej wersji `WordGenerator.py` kończy się błędem `KeyError: 'source'` przed zapisaniem manifestu. [Opis danych i generatora](CONTRIBUTING.md#4-generowanie-danych--znane-ograniczenie)
+```powershell
+py -3 -B -m unittest discover -s tests -v
+py -3 -B .\Benchmark.py --repetitions 2 --data-dir .\data\1000B_seed14
+py -3 -B .\Benchmark.py
+```
+
+Wyniki 20 i 900 prób dotyczą dołączonego `data/`. Generator zapisuje siedem wariantów na rozmiar i osiem osobnych przypadków kontrolnych. [Generowanie danych](CONTRIBUTING.md#4-generowanie-danych)
 
 ### Pomiar Pythona po rozgrzewce
 
@@ -120,7 +128,6 @@ Na **Windows** ten sam przebieg przeanalizujesz w PowerShell.
 ```powershell
 py -3 -m venv .venv-analysis
 & .\.venv-analysis\Scripts\python.exe -m pip install -r requirements-analysis.txt
-$env:MPLCONFIGDIR = Join-Path $env:TEMP "word-counter-matplotlib"
 & .\.venv-analysis\Scripts\python.exe -B .\Analyze.py --run-dir .\results\20261026T184512Z_7d95f26993 --output-dir .\analysis-reproduced
 ```
 
@@ -128,7 +135,7 @@ Po analizie pełnego przebiegu oczekuj **30 grup** i **0 odstępstw**. Sprawdź 
 
 - `completeness.csv` pokazuje kompletność prób dla każdej pary język–plik. W pełnym przebiegu każda para powinna mieć 30 poprawnych prób. `issues.csv` powinien zawierać sam nagłówek.
 - `statistics.csv` zawiera liczbę poprawnych prób, medianę, minimum, maksimum i rozstęp (`maksimum − minimum`) w nanosekundach. Przy odtwarzaniu raportu porównaj wartości z [zapisanymi statystykami](analysis/statistics.csv). Wykresy w `images/` pokazują czasy w mikrosekundach.
-- `provenance.json` porównuje sumy SHA-256 źródeł i danych z metadanymi przebiegu. Dla historycznego przebiegu dane są zgodne, a bieżące sumy `source/cpp/main.cpp`, `source/python/main.py` i `Benchmark.py` różnią się od zapisanych. Odtworzone statystyki dotyczą tamtego przebiegu. Pomiary bieżącego kodu uzyskasz przez nowy benchmark.
+- `provenance.json` porównuje sumy SHA-256 źródeł i danych z metadanymi przebiegu. Dla historycznego przebiegu dane są zgodne, a bieżące sumy `source/cpp/main.cpp`, `source/python/main.py` i `Benchmark.py` różnią się od zapisanych. Nowe przebiegi zawierają własne kopie danych. Gdy analizujesz starszy przebieg bez kopii, podaj jego katalog danych przez `--data-dir`, jeśli różni się od dołączonego `data/`.
 
 ## Dokumentacja
 

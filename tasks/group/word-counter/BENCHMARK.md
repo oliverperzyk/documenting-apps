@@ -1,6 +1,6 @@
 # Automatyczny benchmark licznika słów
 
-Wymagania: Python 3.10 lub nowszy i kompilator C++17. Automat korzysta wyłącznie z biblioteki standardowej Pythona. Polecenia poniżej wykonuje się z katalogu projektu, bez debuggera.
+Automat wymaga Pythona 3.10 lub nowszego i kompilatora C++17. Korzysta z biblioteki standardowej Pythona. Przykłady wykonuj z katalogu projektu, bez debuggera. Polecenia PowerShell znajdziesz w [instrukcji dla Windows](CONTRIBUTING.md#5-mały-i-pełny-benchmark).
 
 ```sh
 python3 -B -m unittest discover -s tests -v
@@ -10,11 +10,11 @@ python3 -B Benchmark.py
 
 Ostatnie polecenie wykonuje pełny przebieg: 15 plików × 2 języki × 30 prób = 900 pomiarów, bez rozgrzewek. Domyślne dane i katalog wynikowy są określane względem położenia skryptu, więc automat można uruchomić również z innego katalogu. Jawnie podane ścieżki względne odnoszą się do bieżącego katalogu użytkownika.
 
-Opcje: `--repetitions N` (dodatnia liczba, domyślnie 30), `--data-dir PATH`, `--output-dir PATH` i `--compiler PROGRAM` (domyślnie `c++`, bez dodatkowych flag).
+Opcje obejmują `--repetitions N` (dodatnia liczba, domyślnie 30), `--data-dir PATH`, `--output-dir PATH` i `--compiler PROGRAM` (na Windows domyślnie `g++`, na macOS i Linuxie `c++`). W `--compiler` podaj nazwę lub ścieżkę programu. Flagi kompilacji dobiera automat.
 
 ## Przygotowanie i kolejność
 
-Przed kompilacją automat sprawdza manifesty, rozmiary, kodowanie ASCII i SHA-256. Oczekiwania pobiera z manifestów. Identyfikator danych to ścieżka względna wobec wybranego katalogu danych; wybór podkatalogu dla małego przebiegu daje odpowiednio krótsze identyfikatory.
+Przed kompilacją automat sprawdza manifesty, rozmiary, kodowanie ASCII i SHA-256 plików pomiarowych. Pomija wpisy `kind=test`. Starsze wpisy bez `kind` traktuje jak dane pomiarowe. Identyfikator danych to ścieżka względna wobec wybranego katalogu danych. Automat zapisuje zweryfikowane bajty w `inputs/` przebiegu i przekazuje te kopie obu licznikom.
 
 Każdy przebieg otrzymuje nowy katalog `results/<czas-UTC>_<unikalny-sufiks>/`. Powstaje w nim świeży plik wykonywalny, kompilowany z flagami:
 
@@ -22,7 +22,7 @@ Każdy przebieg otrzymuje nowy katalog `results/<czas-UTC>_<unikalny-sufiks>/`. 
 -std=c++17 -O2 -Wall -Wextra -Wpedantic
 ```
 
-Dokładne polecenie, wersja kompilatora i sumy kontrolne źródeł są w metadanych. Błąd kompilacji zatrzymuje przebieg; automat nie korzysta z `out/cpp` ani z wcześniejszego pliku wykonywalnego.
+Na Windows automat dodaje `-municode -finput-charset=UTF-8 -fexec-charset=UTF-8`. Metadane zawierają dokładne polecenie, wersję kompilatora i sumy kontrolne źródeł. Błąd kompilacji zatrzymuje przebieg przed pomiarami.
 
 Pliki są uporządkowane według rozmiaru i identyfikatora. Dla każdego pliku próby nieparzyste mają kolejność C++ → Python, a parzyste Python → C++. Wszystkie procesy wykonują się sekwencyjnie. Każda próba to nowy proces i pojedyncze wywołanie algorytmu po wczytaniu danych. Limit uruchomienia to 30 sekund.
 
@@ -39,11 +39,12 @@ Procesy nie współdzielą rozgrzanego interpretera. Brak rozgrzewek nie oznacza
 ## Pliki wynikowe i walidacja
 
 - `measurements.csv` — jeden wiersz na wykonaną próbę, zapisywany i opróżniany z bufora na bieżąco.
-- `metadata.json` — konfiguracja, kolejność danych, oczekiwania, SHA-256, wersje narzędzi, CPU, system, architektura, zegary i polecenie kompilacji.
+- `metadata.json` — konfiguracja, kolejność danych, oczekiwania, SHA-256, położenie kopii wejścia (`input_snapshot`), wersje narzędzi, CPU, system, architektura, zegary i polecenie kompilacji.
 - `summary.json` — liczby planowanych, wykonanych, poprawnych i odrzuconych prób dla każdej pary język–plik oraz status przebiegu.
 - `compilation.log` — stdout i stderr kompilatora; pusty plik oznacza brak komunikatów.
 - `errors.jsonl` — diagnostyka odrzuconych prób, tworzona tylko wtedy, gdy wystąpią.
-- `word-counter` — plik wykonywalny użyty w danym przebiegu.
+- `inputs/` — kopie plików wejściowych zachowane pod identyfikatorami danych.
+- `word-counter` na macOS/Linuxie lub `word-counter.exe` na Windows — plik wykonywalny użyty w przebiegu.
 
 CSV jest zapisany w UTF-8, ma nagłówek i separator przecinkowy. Pola:
 
@@ -53,7 +54,7 @@ CSV jest zapisany w UTF-8, ma nagłówek i separator przecinkowy. Pola:
 - `expected_words`, `actual_words` — wynik oczekiwany i otrzymany; brak odczytanego wyniku oznacza puste pole.
 - `status`, `reason` — status i opis odrzucenia.
 
-Statusy prób: `valid`, `wrong_result`, `invalid_output`, `runtime_error`, `timeout`. Parser wymaga dokładnego formatu dotychczasowego wyjścia programów, nieujemnych liczb całkowitych i pustego stderr przy sukcesie. Porównanie z oczekiwaniem następuje poza pomiarem. Błędna liczba słów zachowuje czas; odrzucone próby nie wchodzą do liczby poprawnych prób ani do późniejszych statystyk. Nie ma automatycznego ponawiania błędnej próby.
+Statusy prób to `valid`, `wrong_result`, `invalid_output`, `runtime_error` i `timeout`. Parser wymaga jednego wiersza w UTF-8 zakończonego LF lub CRLF, nieujemnych liczb całkowitych i pustego stderr przy sukcesie. Porównanie z oczekiwaniem następuje poza pomiarem. Próba z błędną liczbą słów zachowuje czas i jest wykluczana ze statystyk.
 
 Kod zakończenia automatu wynosi `0` wyłącznie dla kompletnego przebiegu, w którym wszystkie próby są poprawne. Pozostałe błędy dają `1`, a Ctrl+C — `130`. Dotychczasowe wyniki pozostają w katalogu przebiegu. Statusy to `complete`, `completed_with_rejections`, `failed` i `interrupted`; tylko `complete` jest poprawnym, kompletnym przebiegiem. Przy błędzie przygotowania część plików wynikowych może jeszcze nie istnieć.
 
@@ -69,8 +70,8 @@ Analiza jest dostępna w [RAPORT.md](RAPORT.md). Skrypt `Analyze.py` sprawdza pl
 
 Mały przebieg (5 plików, 2 języki, 2 próby) zakończył się wynikiem 20/20 w `results/20261026T184237Z_ec1201df18/`.
 
-Pełny przebieg: [surowe pomiary](results/20261026T184323Z_8894299b2b/measurements.csv), [metadane](results/20261026T184323Z_8894299b2b/metadata.json) i [podsumowanie](results/20261026T184323Z_8894299b2b/summary.json). Uzyskano 900/900 poprawnych prób bez odrzuceń. Pierwotna dokumentacja odnotowała weryfikację prób, kolejności i zgodności źródeł. Obecna kontrola wykazuje jednak, że C++ i `Benchmark.py` mają inne SHA-256 niż w historycznych metadanych; nie należy utożsamiać historycznych pomiarów z aktualnym kodem. Testy obecnego automatu przechodzą, ale nie potwierdzają zgodności historycznej wersji.
+Wcześniejszy pełny przebieg dał 900/900 poprawnych prób bez odrzuceń. [Surowe pomiary](results/20261026T184323Z_8894299b2b/measurements.csv) · [Metadane](results/20261026T184323Z_8894299b2b/metadata.json) · [Podsumowanie](results/20261026T184323Z_8894299b2b/summary.json)
 
-Raport korzysta z nowszego pełnego przebiegu: [CSV](results/20261026T184512Z_7d95f26993/measurements.csv), [metadane](results/20261026T184512Z_7d95f26993/metadata.json), [podsumowanie](results/20261026T184512Z_7d95f26993/summary.json). Ma on 900/900 poprawnych prób, dokładny model CPU Apple M4 Pro i brak odrzuceń. Nie łączono go z wcześniejszymi seriami. Obecny Python jest zgodny z historycznym SHA-256; niezgodność C++ i automatu opisuje [kontrola pochodzenia](analysis/provenance.json). Łącznie przechodzi 18 testów automatu i analizy.
+Raport korzysta z osobnego przebiegu na Apple M4 Pro z wynikiem 900/900 bez odrzuceń. Jego pliki danych i surowy CSV zgadzają się z zapisanymi sumami SHA-256. Bieżące sumy kodu obu liczników i automatu różnią się od tych w metadanych. [Surowe pomiary](results/20261026T184512Z_7d95f26993/measurements.csv) · [Metadane](results/20261026T184512Z_7d95f26993/metadata.json) · [Podsumowanie](results/20261026T184512Z_7d95f26993/summary.json)
 
-Opis zgodności źródeł i sumy `current_sha256` są migawką kontroli sprzed późniejszego commitu formatującego. Formatowanie nie aktualizuje historycznych wyników ani zachowanego pliku kontroli pochodzenia.
+Sumy `current_sha256` w zachowanym `analysis/provenance.json` opisują wcześniejszą kontrolę. `Analyze.py` zapisuje aktualne porównanie w wybranym katalogu wyjściowym. [Migawka kontroli pochodzenia](analysis/provenance.json)

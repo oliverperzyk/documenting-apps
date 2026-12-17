@@ -5,9 +5,11 @@ import csv
 import hashlib
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_RUN = ROOT / "results/20261026T184512Z_7d95f26993"
@@ -23,6 +25,57 @@ STAT_FIELDS = [
     "range_ns",
 ]
 STATUSES = {"valid", "wrong_result", "invalid_output", "runtime_error", "timeout"}
+RUN_STATUSES = {"complete", "completed_with_rejections", "failed", "interrupted"}
+COUNT_FIELDS = ("planned", "executed", "valid", "rejected")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def relative_path(root, name):
+    """Rozwiązuje zapisaną ścieżkę względną wewnątrz katalogu przebiegu, danych lub projektu."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Niepoprawna ścieżka w metadanych: {name!r}")
+    relative = Path(name)
+    if relative.anchor or relative == Path(".") or ".." in relative.parts:
+        raise ValueError(f"Niepoprawna ścieżka w metadanych: {name}")
+    target = (root / relative).resolve()
+    if not target.is_relative_to(root.resolve()):
+        raise ValueError(f"Ścieżka prowadzi poza katalog {root}: {name}")
+    return target
+
+
+def validate_plan(metadata, summary):
+    """Sprawdza strukturę planu i podsumowania przed przetworzeniem CSV."""
+    if not isinstance(metadata, dict) or not isinstance(summary, dict):
+        raise ValueError("Metadane i podsumowanie muszą być obiektami JSON")
+    repetitions = metadata.get("repetitions")
+    if type(repetitions) is not int or repetitions <= 0 or metadata.get("unit") != "ns":
+        raise ValueError("Niepoprawna liczba powtórzeń lub jednostka metadanych")
+    datasets = metadata.get("datasets")
+    if not isinstance(datasets, list) or not datasets:
+        raise ValueError("Metadane muszą zawierać co najmniej jeden zestaw danych")
+    for dataset in datasets:
+        if not isinstance(dataset, dict):
+            raise ValueError("Niepoprawny opis danych w metadanych")
+        for field in ("data_id", "variant"):
+            if not isinstance(dataset.get(field), str) or not dataset[field].strip():
+                raise ValueError(f"Niepoprawne pole {field} w metadanych")
+        if not isinstance(dataset.get("sha256"), str) or not SHA256.fullmatch(dataset["sha256"]):
+            raise ValueError("Niepoprawny SHA-256 w metadanych")
+        for field in ("size_bytes", "expected_words"):
+            if type(dataset.get(field)) is not int or dataset[field] < 0:
+                raise ValueError(f"Niepoprawne pole {field} w metadanych")
+    pairs = summary.get("pairs")
+    if not isinstance(pairs, list):
+        raise ValueError("Niepoprawna lista par w podsumowaniu")
+    for pair in pairs:
+        if not isinstance(pair, dict) or any(not isinstance(pair.get(field), str) for field in ("language", "data_id")):
+            raise ValueError("Niepoprawna para język–plik w podsumowaniu")
+    for item in (summary, *pairs):
+        if any(type(item.get(field)) is not int or item[field] < 0 for field in COUNT_FIELDS):
+            raise ValueError("Niepoprawne liczniki podsumowania")
+    for item in (metadata, summary):
+        if not isinstance(item.get("status"), str) or item["status"] not in RUN_STATUSES:
+            raise ValueError("Nieznany status przebiegu")
 
 
 def statistics(values):
@@ -67,8 +120,8 @@ def analyze(run_dir):
             kolumn lub metadane zawierają błędny plan albo duplikaty ID.
         KeyError: Gdy w metadanych lub podsumowaniu brakuje wymaganego pola.
     """
-    metadata = json.loads((run_dir / "metadata.json").read_text())
-    summary = json.loads((run_dir / "summary.json").read_text())
+    metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     with (run_dir / "measurements.csv").open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream)
         required = {
@@ -86,12 +139,12 @@ def analyze(run_dir):
             "status",
             "reason",
         }
-        if not required <= set(reader.fieldnames or []):
-            raise ValueError("Brak wymaganych kolumn CSV")
+        fields = reader.fieldnames or []
+        if not required <= set(fields) or len(fields) != len(set(fields)):
+            raise ValueError("Brakujące lub powielone kolumny CSV")
         rows = list(reader)
+    validate_plan(metadata, summary)
     repetitions = metadata["repetitions"]
-    if type(repetitions) is not int or repetitions <= 0 or metadata["unit"] != "ns":
-        raise ValueError("Niepoprawna liczba powtórzeń lub jednostka metadanych")
     datasets = {d["data_id"]: d for d in metadata["datasets"]}
     if len(datasets) != len(metadata["datasets"]):
         raise ValueError("Powielone identyfikatory danych w metadanych")
@@ -134,6 +187,8 @@ def analyze(run_dir):
         parsed = []
         for number, row in entries:
             errors = []
+            if None in row or None in row.values():
+                errors.append("Niepoprawna liczba pól CSV")
             try:
                 trial = int(row["trial"])
                 trials[trial] += 1
@@ -219,8 +274,13 @@ def analyze(run_dir):
         if actual_totals["executed"] == actual_totals["planned"] and not actual_totals["rejected"]
         else "completed_with_rejections"
     )
-    if summary["status"] != wanted_status or metadata["status"] != summary["status"]:
+    status = summary["status"]
+    if metadata["status"] != status or (
+        status in ("complete", "completed_with_rejections") and status != wanted_status
+    ):
         issue("Status przebiegu nie odpowiada licznikom lub metadanym")
+    if status in ("failed", "interrupted"):
+        issue(f"Przebieg nieudany lub przerwany ({status}): {summary.get('error', '')}")
     return stats, completeness, issues
 
 
@@ -241,14 +301,15 @@ def write_csv(path, rows, fields):
         writer.writerows(rows)
 
 
-def provenance(run_dir):
+def provenance(run_dir, data_dir=None):
     """Porównuje aktualne sumy SHA-256 z metadanymi przebiegu.
 
-    Szuka źródeł w katalogu projektu, a danych w jego podkatalogu data.
+    Szuka źródeł w katalogu projektu, a danych w kopii przebiegu lub katalogu wejściowym.
     Brak pliku oznacza brak zgodności z zapisaną sumą.
 
     Args:
         run_dir: Obiekt Path wskazujący katalog przebiegu.
+        data_dir: Katalog danych dla starszych przebiegów bez kopii wejścia.
 
     Returns:
         Słownik z sumą SHA-256 pliku measurements.csv, porównaniem zapisanych
@@ -259,10 +320,15 @@ def provenance(run_dir):
         ValueError: Gdy metadane nie zawierają poprawnego JSON.
         KeyError: Gdy w metadanych brakuje wymaganych pól.
     """
-    meta = json.loads((run_dir / "metadata.json").read_text())
+    meta = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+    source_hashes = meta["source_sha256"]
+    if not isinstance(source_hashes, dict) or any(
+        not isinstance(digest, str) or not SHA256.fullmatch(digest) for digest in source_hashes.values()
+    ):
+        raise ValueError("Niepoprawne sumy SHA-256 źródeł w metadanych")
     sources = []
-    for name, expected in meta["source_sha256"].items():
-        path = ROOT / name
+    for name, expected in source_hashes.items():
+        path = relative_path(ROOT, name)
         actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
         sources.append(
             dict(
@@ -273,8 +339,11 @@ def provenance(run_dir):
             )
         )
     data = []
+    dataset_root = (
+        relative_path(run_dir, meta["input_snapshot"]) if "input_snapshot" in meta else (data_dir or ROOT / "data")
+    )
     for item in meta["datasets"]:
-        path = ROOT / "data" / item["data_id"]
+        path = relative_path(dataset_root, item["data_id"])
         actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
         data.append(dict(data_id=item["data_id"], matches=actual == item["sha256"]))
     return dict(
@@ -282,6 +351,15 @@ def provenance(run_dir):
         sources=sources,
         datasets=data,
     )
+
+
+def plot_source(run_dir):
+    """Zwraca ścieżkę do CSV, również dla przebiegu na innym dysku."""
+    measurements = (run_dir / "measurements.csv").resolve()
+    try:
+        return Path(os.path.relpath(measurements, ROOT)).as_posix()
+    except ValueError:
+        return measurements.as_posix()
 
 
 def plots(stats, run_dir, output):
@@ -300,8 +378,6 @@ def plots(stats, run_dir, output):
         ImportError: Gdy nie można zaimportować wymaganych modułów Matplotlib.
         OSError: Gdy nie można utworzyć katalogu images lub zapisać wykresów.
     """
-    # Avoid writes to a private user cache; works on headless systems too.
-    os.environ.setdefault("MPLCONFIGDIR", "/tmp/word-counter-matplotlib")
     import matplotlib
 
     matplotlib.use("Agg")
@@ -311,24 +387,42 @@ def plots(stats, run_dir, output):
     plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.22})
     image_dir = output / "images"
     image_dir.mkdir(exist_ok=True)
-    source = Path(os.path.relpath(run_dir / "measurements.csv", ROOT)).as_posix()
+    source = plot_source(run_dir)
     sizes = sorted({s["size_bytes"] for s in stats})
     common = sorted(set.intersection(*({s["variant"] for s in stats if s["size_bytes"] == size} for size in sizes)))
     colors = ["#1864ab", "#d9480f", "#2b8a3e", "#7048a5"]
+    extra_colors = max(0, len(common) - len(colors))
+    palette = colors + [matplotlib.colormaps["turbo"]((i + 1) / (extra_colors + 1)) for i in range(extra_colors)]
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.5))
     for ax, lang in zip(axes, ("cpp", "python")):
-        for variant, color in zip(common, colors):
+        for variant, color in zip(common, palette):
             series = sorted(
                 (s for s in stats if s["language"] == lang and s["variant"] == variant and s["count"]),
-                key=lambda s: s["size_bytes"],
+                key=lambda s: (s["size_bytes"], s["data_id"]),
             )
+            if not series:
+                continue
+            per_size = Counter(s["size_bytes"] for s in series)
             ax.plot(
                 [s["size_bytes"] for s in series],
                 [s["median_ns"] / 1000 for s in series],
                 marker="o",
+                linestyle="-" if len(series) > 1 and len(series) == len(per_size) else "none",
                 color=color,
                 label=variant,
             )
+            offsets = Counter()
+            for sample in series:
+                size = sample["size_bytes"]
+                if per_size[size] > 1:
+                    ax.annotate(
+                        sample["data_id"],
+                        (size, sample["median_ns"] / 1000),
+                        xytext=(4, 4 + 9 * offsets[size]),
+                        textcoords="offset points",
+                        fontsize=7,
+                    )
+                    offsets[size] += 1
         ax.set(
             title="C++" if lang == "cpp" else "Python",
             xlabel="Długość tekstu [B]",
@@ -337,10 +431,13 @@ def plots(stats, run_dir, output):
         )
         ax.set_xticks(sizes, [f"{n:,}".replace(",", " ") for n in sizes])
         ax.tick_params(axis="x", labelsize=9)
-        ax.legend(fontsize=8)
+        if ax.lines:
+            ax.legend(fontsize=8)
+        else:
+            ax.text(0.5, 0.5, "Brak poprawnych prób dla wspólnych wariantów", ha="center", transform=ax.transAxes)
         ax.xaxis.set_major_formatter(ScalarFormatter(useOffset=False))
         ax.ticklabel_format(axis="x", style="plain")
-    fig.suptitle("Mediany czasu a długość tekstu — cztery wspólne warianty (osie liniowe)")
+    fig.suptitle(f"Mediany czasu a długość tekstu (wspólne warianty: {len(common)})")
     fig.text(
         0.02,
         0.02,
@@ -356,19 +453,25 @@ def plots(stats, run_dir, output):
             ax = axes[index, col]
             series = [s for s in stats if s["language"] == lang and s["size_bytes"] == size and s["count"]]
             med = [s["median_ns"] / 1000 for s in series]
-            ax.errorbar(
-                med,
-                range(len(series)),
-                xerr=[
-                    [(s["median_ns"] - s["min_ns"]) / 1000 for s in series],
-                    [(s["max_ns"] - s["median_ns"]) / 1000 for s in series],
-                ],
-                fmt="o",
-                capsize=4,
-                color=colors[col],
-                label="Mediana i zakres min–max",
-            )
-            ax.set_yticks(range(len(series)), [s["variant"] for s in series])
+            if series:
+                ax.errorbar(
+                    med,
+                    range(len(series)),
+                    xerr=[
+                        [(s["median_ns"] - s["min_ns"]) / 1000 for s in series],
+                        [(s["max_ns"] - s["median_ns"]) / 1000 for s in series],
+                    ],
+                    fmt="o",
+                    capsize=4,
+                    color=colors[col],
+                    label="Mediana i zakres min–max",
+                )
+                ax.legend(fontsize=8, loc="best")
+            else:
+                ax.text(0.5, 0.5, "Brak poprawnych prób", ha="center", transform=ax.transAxes)
+            per_variant = Counter(s["variant"] for s in series)
+            labels = [s["data_id"] if per_variant[s["variant"]] > 1 else s["variant"] for s in series]
+            ax.set_yticks(range(len(series)), labels)
             ax.set(
                 title=f"{'C++' if lang == 'cpp' else 'Python'} · {size:,} B".replace(",", " "),
                 xlabel="Czas [µs]",
@@ -376,7 +479,6 @@ def plots(stats, run_dir, output):
                 xlim=(0, None),
             )
             ax.invert_yaxis()
-            ax.legend(fontsize=8, loc="best")
     fig.suptitle("Mediany i rozrzut czasów wszystkich wariantów — bez usuwania skrajności")
     fig.text(
         0.02,
@@ -392,7 +494,7 @@ def plots(stats, run_dir, output):
 def main():
     """Uruchamia analizę na podstawie argumentów wiersza poleceń.
 
-    Przyjmuje --run-dir i --output-dir. Zapisuje statistics.csv,
+    Przyjmuje --run-dir, --output-dir i opcjonalnie --data-dir. Zapisuje statistics.csv,
     completeness.csv, issues.csv, provenance.json i dwa wykresy PNG.
 
     Returns:
@@ -404,26 +506,35 @@ def main():
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, default=DEFAULT_RUN)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "analysis")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "analysis-local")
+    parser.add_argument("--data-dir", type=Path, help="Katalog danych starszego przebiegu bez kopii wejścia")
     args = parser.parse_args()
-    # Never overwrite raw inputs, even with an accidental output path.
-    if (
-        args.output_dir.resolve().is_relative_to((ROOT / "results").resolve())
-        or args.output_dir.resolve() == args.run_dir.resolve()
-    ):
-        parser.error("Katalog analizy musi znajdować się poza surowymi wynikami")
     try:
+        output = args.output_dir.resolve()
+        protected = (ROOT / "results", ROOT / "analysis", args.run_dir)
+        if any(output.is_relative_to(path.resolve()) for path in protected):
+            parser.error("Katalog wyjściowy musi znajdować się poza przebiegiem i zachowanymi wynikami")
         stats, completeness, issues = analyze(args.run_dir)
-        args.output_dir.mkdir(parents=True, exist_ok=True)
-        write_csv(args.output_dir / "statistics.csv", stats, STAT_FIELDS)
-        write_csv(args.output_dir / "completeness.csv", completeness, list(completeness[0]))
-        write_csv(args.output_dir / "issues.csv", issues, ["row", "language", "data_id", "issue"])
-        (args.output_dir / "provenance.json").write_text(
-            json.dumps(provenance(args.run_dir), ensure_ascii=False, indent=2) + "\n",
+        record = provenance(args.run_dir, args.data_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        write_csv(output / "statistics.csv", stats, STAT_FIELDS)
+        write_csv(output / "completeness.csv", completeness, list(completeness[0]))
+        write_csv(output / "issues.csv", issues, ["row", "language", "data_id", "issue"])
+        (output / "provenance.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
+            newline="\n",
         )
-        plots(stats, args.run_dir, args.output_dir)
-    except (OSError, ValueError, KeyError, ImportError) as error:
+        if "MPLCONFIGDIR" in os.environ:
+            plots(stats, args.run_dir, output)
+        else:
+            with TemporaryDirectory(prefix="word-counter-matplotlib-") as cache:
+                os.environ["MPLCONFIGDIR"] = cache
+                try:
+                    plots(stats, args.run_dir, output)
+                finally:
+                    del os.environ["MPLCONFIGDIR"]
+    except (OSError, ValueError, KeyError, TypeError, ImportError, csv.Error) as error:
         parser.exit(2, f"Analiza nie powiodła się: {error}\n")
     print(f"Przeanalizowano {len(stats)} grup; odstępstwa: {len(issues)}. Wyniki: {args.output_dir.name}/")
     return 1 if issues else 0

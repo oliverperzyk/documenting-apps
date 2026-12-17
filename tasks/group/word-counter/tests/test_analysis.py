@@ -1,9 +1,13 @@
 import copy
 import csv
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
+from unittest.mock import patch
 
 import Analyze
 
@@ -19,7 +23,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(Analyze.statistics([])["median_ns"], "")
 
     def fixture(self):
-        dataset = dict(data_id="a.txt", sha256="abc", size_bytes=100, variant="short", expected_words=2)
+        dataset = dict(data_id="漢-a.txt", sha256="a" * 64, size_bytes=100, variant="short", expected_words=2)
         meta = dict(datasets=[dataset], repetitions=2, unit="ns", status="complete")
         rows = []
         for trial in (1, 2):
@@ -38,7 +42,7 @@ class AnalysisTests(unittest.TestCase):
                     )
                 )
         pairs = [
-            dict(language=lang, data_id="a.txt", planned=2, executed=2, valid=2, rejected=0)
+            dict(language=lang, data_id=dataset["data_id"], planned=2, executed=2, valid=2, rejected=0)
             for lang in ("cpp", "python")
         ]
         summary = dict(status="complete", planned=4, executed=4, valid=4, rejected=0, pairs=pairs)
@@ -46,13 +50,14 @@ class AnalysisTests(unittest.TestCase):
 
     def execute(self, mutate=lambda m, r, s: None):
         meta, rows, summary = copy.deepcopy(self.fixture())
+        fields = rows[0].keys()
         mutate(meta, rows, summary)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "metadata.json").write_text(json.dumps(meta))
-            (root / "summary.json").write_text(json.dumps(summary))
-            with (root / "measurements.csv").open("w", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+            (root / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            (root / "summary.json").write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+            with (root / "measurements.csv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields)
                 writer.writeheader()
                 writer.writerows(rows)
             return Analyze.analyze(root)
@@ -102,6 +107,103 @@ class AnalysisTests(unittest.TestCase):
         self.assertTrue(any("Nieoczekiwana" in i["issue"] for i in issues))
         _, _, issues = self.execute(lambda m, r, s: s.update(valid=0))
         self.assertTrue(any("Globalne" in i["issue"] for i in issues))
+
+    def test_invalid_plans(self):
+        for mutate in (
+            lambda m, r, s: (m.update(datasets=[]), r.clear()),
+            lambda m, r, s: m["datasets"][0].update(size_bytes=True),
+            lambda m, r, s: s.update(pairs=None),
+        ):
+            with self.assertRaises(ValueError):
+                self.execute(mutate)
+
+    def test_incomplete_status_preserves_usable_trials(self):
+        for status in ("interrupted", "failed"):
+
+            def partial(meta, rows, summary):
+                rows.pop()
+                meta["status"] = status
+                summary.update(status=status, executed=3, valid=3, error="partial run")
+                summary["pairs"][1].update(executed=1, valid=1)
+
+            with self.subTest(status=status):
+                stats, _, issues = self.execute(partial)
+                self.assertEqual(sum(stat["count"] for stat in stats), 3)
+                self.assertTrue(any(status in issue["issue"] for issue in issues))
+                self.assertFalse(any("Status przebiegu nie odpowiada" in issue["issue"] for issue in issues))
+
+    def test_cli_handles_missing_measurements_and_protects_archived_analysis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "run"
+            root.mkdir()
+            (root / "metadata.json").write_text('{"status": "failed"}', encoding="utf-8")
+            (root / "summary.json").write_text('{"status": "failed"}', encoding="utf-8")
+            command = [sys.executable, "-B", str(Analyze.ROOT / "Analyze.py"), "--run-dir", str(root)]
+            for output, diagnostic in (
+                (root.parent / "output", "measurements.csv"),
+                (Analyze.ROOT / "analysis", "wyj"),
+            ):
+                with self.subTest(output=output):
+                    result = subprocess.run([*command, "--output-dir", str(output)], capture_output=True, check=False)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(diagnostic.encode(), result.stderr)
+                    self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_plot_caption_handles_another_drive(self):
+        path = Analyze.ROOT / "runs"
+        with patch.object(Analyze.os.path, "relpath", side_effect=ValueError("different drive")):
+            self.assertEqual(Analyze.plot_source(path), (path / "measurements.csv").resolve().as_posix())
+
+    def test_archived_analysis_and_provenance(self):
+        stats, completeness, issues = Analyze.analyze(Analyze.DEFAULT_RUN)
+        self.assertEqual((len(stats), len(completeness), issues), (30, 30, []))
+        record = Analyze.provenance(Analyze.DEFAULT_RUN)
+        archived = json.loads((Analyze.ROOT / "analysis" / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["measurements_sha256"], archived["measurements_sha256"])
+        self.assertEqual(len(record["datasets"]), 15)
+        self.assertTrue(all(entry["matches"] for entry in record["datasets"]))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "statistics.csv"
+            Analyze.write_csv(output, stats, Analyze.STAT_FIELDS)
+            self.assertEqual(output.read_bytes(), (Analyze.ROOT / "analysis" / "statistics.csv").read_bytes())
+
+    @unittest.skipUnless(find_spec("matplotlib"), "requires the analysis dependencies")
+    def test_plots_show_every_variant_and_duplicate_input(self):
+        from matplotlib.figure import Figure
+
+        def capture(fig, path, **_kwargs):
+            if Path(path).name == "mediany_dlugosc.png":
+                trends[:] = fig.axes
+            else:
+                spread[:] = fig.axes
+
+        for variants in (1, 4, 7):
+            stats = [
+                dict(
+                    language=lang,
+                    data_id=f"{size}/sample-{variant}",
+                    variant=f"v{variant}",
+                    size_bytes=size,
+                    count=2,
+                    median_ns=3,
+                    min_ns=1,
+                    max_ns=5,
+                )
+                for lang in ("cpp", "python")
+                for size in (10, 20, 30)
+                for variant in range(variants)
+            ]
+            stats.append(dict(stats[0], data_id="10/second"))
+            trends, spread = [], []
+            with (
+                self.subTest(variants=variants),
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(Figure, "savefig", capture),
+            ):
+                Analyze.plots(stats, Analyze.DEFAULT_RUN, Path(directory))
+                self.assertEqual([len(ax.lines) for ax in trends], [variants, variants])
+                self.assertEqual(trends[0].lines[0].get_linestyle(), "None")
+                self.assertIn("10/second", [tick.get_text() for tick in spread[0].get_yticklabels()])
 
 
 if __name__ == "__main__":

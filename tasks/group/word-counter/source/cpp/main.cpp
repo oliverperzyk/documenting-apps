@@ -1,6 +1,7 @@
 /// \file
 /// \brief Licznik słów z pomiarem czasu zliczania i informacją o zegarze.
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -69,11 +70,12 @@ class Solution {
     /// monotoniczności oraz licznikiem i mianownikiem nominalnego okresu.
     ///
     /// \param argc Liczba argumentów łącznie z nazwą programu.
-    /// \param argv Nazwa programu i jeden argument ze ścieżką lub --clock-info.
+    /// \param program Nazwa programu.
+    /// \param input Ścieżka do pliku lub opcja --clock-info.
     /// \retval 0 Wypisano wynik pomiaru lub informację o zegarze.
-    /// \retval 1 Wypisano błąd argumentów, otwarcia lub odczytu na stderr.
-    static int init(int argc, char *argv[]) {
-        if (argc == 2 && std::string(argv[1]) == "--clock-info") {
+    /// \retval 1 Wypisano błąd argumentów, otwarcia, odczytu lub kodowania na stderr.
+    static int init(int argc, const std::filesystem::path &program, const std::filesystem::path &input) {
+        if (argc == 2 && input == "--clock-info") {
             using Clock = std::chrono::steady_clock;
             std::cout << "{\"name\":\"std::chrono::steady_clock\",\"monotonic\":"
                       << (Clock::is_steady ? "true" : "false") << ",\"period_num\":" << Clock::period::num
@@ -81,27 +83,35 @@ class Solution {
             return 0;
         }
         if (argc != 2) {
-            std::cerr << "Uzycie: " << argv[0] << " <sciezka-do-pliku>\n";
+            std::cerr << "Uzycie: " << program.u8string() << " <sciezka-do-pliku>\n";
             return 1;
         }
 
         std::error_code pathError;
-        const bool isDirectory = std::filesystem::is_directory(argv[1], pathError);
-        std::ifstream file(argv[1], std::ios::binary);
-        if (isDirectory || !file.is_open()) {
-            std::cerr << "Nie mozna otworzyc pliku: " << argv[1] << '\n';
+        const bool isDirectory = std::filesystem::is_directory(input, pathError);
+        std::ifstream file;
+        if (!isDirectory) {
+            file.open(input, std::ios::binary);
+        }
+        if (!file.is_open()) {
+            std::cerr << "Nie mozna otworzyc pliku: " << input.u8string() << '\n';
             return 1;
         }
 
         std::string text;
         char buffer[8192];
-        while (file.read(buffer, sizeof(buffer))) {
-            text.append(buffer, static_cast<std::size_t>(file.gcount()));
+        while (file) {
+            file.read(buffer, sizeof(buffer));
+            const auto bytesRead = file.gcount();
+            if (std::any_of(buffer, buffer + bytesRead, [](unsigned char byte) { return byte > 0x7f; })) {
+                std::cerr << "Plik zawiera znaki spoza ASCII: " << input.u8string() << '\n';
+                return 1;
+            }
+            text.append(buffer, static_cast<std::size_t>(bytesRead));
         }
-        text.append(buffer, static_cast<std::size_t>(file.gcount()));
 
         if (file.bad() || !file.eof()) {
-            std::cerr << "Blad odczytu pliku: " << argv[1] << '\n';
+            std::cerr << "Blad odczytu pliku: " << input.u8string() << '\n';
             return 1;
         }
 
@@ -116,4 +126,13 @@ class Solution {
 /// \param argc Liczba argumentów łącznie z nazwą programu.
 /// \param argv Tablica argumentów wiersza poleceń.
 /// \return Kod zakończenia zwrócony przez Solution::init.
-int main(int argc, char *argv[]) { return Solution::init(argc, argv); }
+#ifdef _WIN32
+int wmain(int argc, wchar_t *argv[])
+#else
+int main(int argc, char *argv[])
+#endif
+{
+    const std::filesystem::path program = argc > 0 ? std::filesystem::path(argv[0]) : std::filesystem::path{};
+    const std::filesystem::path input = argc == 2 ? std::filesystem::path(argv[1]) : std::filesystem::path{};
+    return Solution::init(argc, program, input);
+}

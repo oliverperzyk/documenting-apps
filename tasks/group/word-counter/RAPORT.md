@@ -79,7 +79,7 @@ Ręcznie ustalone oczekiwania są zapisane w `WordGenerator.FIXTURES`. Przed prz
 
 Zapis `\t`, `\n` i `\r` w tabeli oznacza odpowiednio tabulator, LF i CR. Testy obejmują pusty tekst, same separatory, wielokrotne i mieszane separatory, separatory na brzegach, interpunkcję i brak separatora na końcu. Nie ograniczamy kontroli do zgodności obu języków: każdy wynik porównujemy z niezależnym oczekiwaniem.
 
-Uruchomiliśmy również wszystkie 18 dostępnych testów automatycznych: 11 testów automatu benchmarkowego i 7 testów analizy. Sprawdzają one m.in. błędne wyniki, niepoprawne wyjście, timeout, błąd kompilacji, brakujące i powielone próby, mediany parzyste i nieparzyste oraz zachowanie zer i wartości skrajnych. Wszystkie testy zakończyły się powodzeniem.
+Przy opracowaniu raportu uruchomiliśmy 18 dostępnych wówczas testów automatycznych. Obejmowały błędne wyniki, niepoprawne wyjście, timeout, błąd kompilacji, brakujące i powielone próby, mediany oraz zachowanie zer i wartości skrajnych. Wszystkie zakończyły się powodzeniem.
 
 ## 4. Środowisko i metoda pomiaru
 
@@ -196,7 +196,7 @@ Badanie obejmuje jedną maszynę, jeden system, jeden zestaw optymalizacji i jed
 
 [Kontrola pochodzenia](analysis/provenance.json) jest zachowaną migawką sprzed późniejszego formatowania. W tej kontroli Python był zgodny z sumą z pomiaru, natomiast C++ i `Benchmark.py` miały inne SHA-256. Samo formatowanie może zmieniać sumy bez zmiany działania, ale brak zgodności bajtowej nie pozwala przypisać historycznych czasów bieżącym źródłom. Wyniki dotyczą zapisanego przebiegu; testy obecnego kodu nie zastępują potwierdzenia tożsamości jego historycznej wersji.
 
-Zachowane dane wejściowe i manifesty są dostępne i zgodne z metadanymi eksperymentu. Generator ma jednak znany błąd: przed zapisaniem manifestu odwołuje się do brakującego pola `source` słownika i kończy się `KeyError: 'source'`. Nie przedstawiamy zatem generowania od nowa jako w pełni sprawnej procedury. Ograniczenie nie zmienia analizy zachowanego CSV; naprawa generatora i nowy pomiar bieżącego kodu pozostają odrębnymi zadaniami.
+Zachowane dane wejściowe i surowy CSV zgadzają się z zapisanymi sumami SHA-256. Po uzupełnieniu metadanych słownika test generatora odtwarza bajty wszystkich 15 plików użytych w eksperymencie. Generator zapisuje także dodatkowe warianty i przypadki kontrolne. Aby powtórzyć zakres tego eksperymentu, użyj manifestów z `data/`. [Generowanie danych](CONTRIBUTING.md#4-generowanie-danych)
 
 ## 7. Podział pracy i wykorzystanie AI
 
@@ -227,7 +227,7 @@ python3 -m venv .venv-analysis
 python3 -B -m unittest discover -s tests -v
 ```
 
-Polecenia dotyczą macOS/Linux. W Windows ścieżka interpretera środowiska to `.venv-analysis\Scripts\python.exe`; przenośność całości na tym systemie nie była sprawdzana. Nowa analiza jest zapisywana osobno, bez zastępowania zachowanych materiałów. Nowy benchmark również tworzy osobny katalog i nie powinien nadpisywać historycznych wyników.
+Polecenia dotyczą macOS i Linuxa. Na Windows użyj odpowiednika dla PowerShell. Analiza i nowy benchmark zapisują wyniki w osobnych katalogach. [Odtworzenie statystyk i wykresów](CONTRIBUTING.md#6-odtworzenie-statystyk-i-wykresów)
 
 W badanym przebiegu implementacja C++ miała niższą medianę dla każdego pliku. W obu językach wzrost czasu w czterech wspólnych wariantach był zgodny z oczekiwanym, przybliżonym skalowaniem liniowym. Budowa tekstu wiązała się z różnicami czasów, ale nie uzyskaliśmy jednej reguły wpływu separatorów wspólnej dla obu implementacji.
 
