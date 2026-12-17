@@ -1,0 +1,154 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+---
+name: Word counter.
+on:
+    workflow_dispatch:
+        inputs:
+            full_benchmark:
+                description: Run all 900 benchmark trials on each platform.
+                type: boolean
+                default: false
+    push:
+        branches: [main]
+        paths:
+            - "tasks/group/word-counter/**"
+            - ".github/workflows/word-counter.yaml"
+            - ".gitattributes"
+    pull_request:
+        paths:
+            - "tasks/group/word-counter/**"
+            - ".github/workflows/word-counter.yaml"
+            - ".gitattributes"
+permissions:
+    contents: read
+defaults:
+    run:
+        shell: pwsh
+        working-directory: tasks/group/word-counter
+jobs:
+    verify:
+        name: ${{ matrix.os }} / Python ${{ matrix.python }}
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 20
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: ubuntu-24.04
+                      python: "3.10"
+                      analysis: false
+                    - os: ubuntu-24.04
+                      python: "3.11"
+                      analysis: true
+                    - os: ubuntu-24.04
+                      python: "3.14"
+                      analysis: true
+                    - os: macos-15
+                      python: "3.14"
+                      analysis: true
+                    - os: windows-2025
+                      python: "3.14"
+                      analysis: true
+        env:
+            PYTHONUTF8: "1"
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-python@v7
+              with:
+                  python-version: ${{ matrix.python }}
+            - name: Install native MinGW-w64.
+              if: runner.os == 'Windows'
+              id: msys2
+              uses: msys2/setup-msys2@v2
+              with:
+                  msystem: UCRT64
+                  install: mingw-w64-ucrt-x86_64-gcc
+            - name: Add UCRT64 compiler to PowerShell PATH.
+              if: runner.os == 'Windows'
+              env:
+                  MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+              run: Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:MSYS2_LOCATION 'ucrt64/bin') -Encoding utf8
+            - name: Install analysis dependencies.
+              if: matrix.analysis
+              run: |
+                  python -m pip install -r requirements-analysis.txt
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  python -m pip check
+            - name: Test counters, generator, benchmark and analysis.
+              run: python -B -m unittest discover -s tests -v
+            - name: Verify benchmark artifacts.
+              env:
+                  WORD_COUNTER_PLOTS: ${{ matrix.analysis }}
+                  WORD_COUNTER_FULL: ${{ inputs.full_benchmark && matrix.python == '3.14' }}
+              run: |
+                  @'
+                  import csv
+                  import json
+                  import os
+                  import subprocess
+                  import sys
+                  from pathlib import Path
+
+                  import Analyze
+
+                  output = Path(os.environ["RUNNER_TEMP"]) / "word-counter"
+                  output.mkdir()
+                  python = [sys.executable, "-B"]
+                  plots = os.environ["WORD_COUNTER_PLOTS"].lower() == "true"
+
+                  def verify(label, extra, trials, groups):
+                      results = output / label
+                      subprocess.run([*python, "Benchmark.py", "--output-dir", str(results), *extra], check=True)
+                      (run,) = results.iterdir()
+                      summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+                      assert summary["status"] == "complete", summary
+                      assert [summary[key] for key in ("planned", "executed", "valid", "rejected")] == [trials] * 3 + [0]
+                      with (run / "measurements.csv").open(newline="", encoding="utf-8") as stream:
+                          rows = list(csv.DictReader(stream))
+                      assert len(rows) == trials
+                      assert all(
+                          row["status"] == "valid"
+                          and row["unit"] == "ns"
+                          and row["actual_words"] == row["expected_words"]
+                          and int(row["elapsed"]) >= 0
+                          for row in rows
+                      )
+                      schedule = [
+                          (int(row["size_bytes"]), row["data_id"], int(row["trial"]), int(row["position"]))
+                          for row in rows
+                      ]
+                      assert schedule == sorted(schedule)
+                      metadata = json.loads((run / "metadata.json").read_text(encoding="utf-8"))
+                      assert metadata["compiler_version"] and metadata["python_version"] and metadata["system"]
+                      assert all(metadata["clocks"][lang]["monotonic"] for lang in ("cpp", "python"))
+                      stats, complete, issues = Analyze.analyze(run)
+                      assert len(stats) == len(complete) == groups and not issues, issues
+                      assert sum(pair["usable"] for pair in complete) == trials
+                      record = Analyze.provenance(run)
+                      assert len(record["datasets"]) == groups // 2 and all(d["matches"] for d in record["datasets"])
+                      assert len(record["sources"]) == 3 and all(s["matches"] for s in record["sources"])
+                      if plots:
+                          analysis = output / f"{label}-analysis"
+                          subprocess.run(
+                              [*python, "Analyze.py", "--run-dir", str(run), "--output-dir", str(analysis)], check=True
+                          )
+                          for image in ("mediany_dlugosc.png", "rozrzut_warianty.png"):
+                              assert (analysis / "images" / image).stat().st_size > 0
+
+                  if plots:
+                      versions = subprocess.check_output([*python, "-m", "pip", "freeze"])
+                      (output / "analysis-dependencies.txt").write_bytes(versions)
+                      historical = output / "historical-analysis"
+                      subprocess.run([*python, "Analyze.py", "--output-dir", str(historical)], check=True)
+                      assert (historical / "statistics.csv").read_bytes() == Path("analysis/statistics.csv").read_bytes()
+                  verify("smoke", ["--repetitions", "2", "--data-dir", "data/1000B_seed14"], 20, 10)
+                  if os.environ["WORD_COUNTER_FULL"].lower() == "true":
+                      verify("full", [], 900, 30)
+                  '@ | python -B -
+            - name: Archive benchmark artifacts.
+              if: always()
+              uses: actions/upload-artifact@v7
+              with:
+                  name: word-counter-${{ matrix.os }}-py${{ matrix.python }}
+                  path: ${{ runner.temp }}/word-counter
+                  if-no-files-found: ignore
