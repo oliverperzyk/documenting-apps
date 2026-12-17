@@ -1,0 +1,3 @@
+# These files are checked against SHA-256 digests of their original bytes.
+data/**/*.txt -text
+results/**/measurements.csv -text whitespace=cr-at-eol

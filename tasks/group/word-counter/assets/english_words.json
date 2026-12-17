@@ -1,4 +1,11 @@
 {
+    "source": {
+        "url": "https://raw.githubusercontent.com/first20hours/google-10000-english/master/google-10000-english-no-swears.txt",
+        "description_url": "https://github.com/first20hours/google-10000-english",
+        "downloaded_on": "2026-10-18",
+        "sha256": "d6b3e04f1ac30be6525d41474166c0bff28486ecd8c48dcb0ab9c7c9cc05ed86",
+        "selection": "First 125 unique ASCII words of length 1-5 (excluding abbreviations and single letters except a/i), and first 125 of length 7-8; source frequency order preserved."
+    },
     "short": [
         "the",
         "of",

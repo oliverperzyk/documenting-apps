@@ -4,6 +4,7 @@ import json
 import random
 from collections.abc import Sequence
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 class WordGenerator:
@@ -114,7 +115,7 @@ class WordGenerator:
         Zapisuje pliki benchmarkowe, przypadki kontrolne i manifest bieżącego zestawu.
 
         Args:
-            output_dir - katalog docelowy; zostanie utworzony, jeśli nie istnieje.
+            output_dir - nowy katalog docelowy.
             sizes - niepusta sekwencja dodatnich rozmiarów plików benchmarkowych w bajtach.
                 Powtórzenia są usuwane, a rozmiary sortowane rosnąco.
             seed - ziarno losowania zapewniające powtarzalność danych dla tych samych parametrów.
@@ -125,13 +126,35 @@ class WordGenerator:
             Ten sam manifest zostaje zapisany w pliku manifest.json.
 
         Raises:
-            ValueError - jeśli lista rozmiarów jest pusta lub zawiera rozmiar niedodatni.
+            ValueError - jeśli rozmiary lub metadane słownika są niepoprawne.
             OSError - jeśli nie można utworzyć katalogu lub zapisać plików.
         """
         if not sizes or any(size <= 0 for size in sizes):
             raise ValueError("Podaj co najmniej jeden dodatni rozmiar.")
-        sizes = sorted(set(sizes))
-        output_dir.mkdir(parents=True, exist_ok=True)
+        source = cls.VOCABULARY.get("source")
+        if not isinstance(source, dict) or any(
+            not isinstance(source.get(field), str) or not source[field]
+            for field in ("url", "description_url", "downloaded_on", "sha256", "selection")
+        ):
+            raise ValueError("Brak kompletnych metadanych źródła słownika.")
+        if len(source["sha256"]) != 64 or any(c not in "0123456789abcdef" for c in source["sha256"]):
+            raise ValueError("Niepoprawna suma SHA-256 źródła słownika.")
+
+        if output_dir.exists() or output_dir.is_symlink():
+            raise FileExistsError(f"Katalog docelowy już istnieje: {output_dir}")
+        output_dir.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".word-counter-", dir=output_dir.parent) as temporary:
+            staging = Path(temporary) / "dataset"
+            staging.mkdir()
+            manifest = cls._write_dataset(staging, sorted(set(sizes)), seed, source)
+            if output_dir.exists() or output_dir.is_symlink():
+                raise FileExistsError(f"Katalog docelowy już istnieje: {output_dir}")
+            staging.rename(output_dir)
+        return manifest
+
+    @classmethod
+    def _write_dataset(cls, output_dir: Path, sizes: Sequence[int], seed: int, source: dict) -> dict:
+        """Zapisuje kompletny zestaw w katalogu tymczasowym."""
         records = []
 
         def save(name: str, data: bytes, expected: int, **metadata: object) -> None:
@@ -172,7 +195,7 @@ class WordGenerator:
             "word_separators": [" ", "\t", "\n"],
             "padding": "Full words only; remaining bytes are filled with variant separators.",
             "vocabulary": {"short": cls.SHORT_WORDS, "long": cls.LONG_WORDS},
-            "vocabulary_source": cls.VOCABULARY["source"],
+            "vocabulary_source": source,
             "variants": [
                 {
                     "name": name,
@@ -186,7 +209,7 @@ class WordGenerator:
             "files": records,
         }
         (output_dir / "manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=True, indent=4) + "\n", encoding="ascii"
+            json.dumps(manifest, ensure_ascii=True, indent=4) + "\n", encoding="ascii", newline="\n"
         )
         return manifest
 
@@ -204,13 +227,13 @@ class WordGenerator:
                 lub błędzie zapisu danych (kod 1).
         """
         parser = argparse.ArgumentParser(description="Generator plikow ASCII do benchmarku licznika slow.")
-        parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent / "data")
+        parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent / "generated-data")
         parser.add_argument("--sizes", type=cls.positive_size, nargs="+", default=[1000, 100000, 1000000])
         parser.add_argument("--seed", type=int, default=14)
         args = parser.parse_args(argv)
         try:
             manifest = cls.generate(args.output_dir, args.sizes, args.seed)
-        except OSError as error:
+        except (OSError, ValueError) as error:
             parser.exit(1, f"Nie udalo sie zapisac danych: {error}\n")
         print(f"Zapisano {len(manifest['files'])} plikow oraz manifest.json w {args.output_dir}")
 

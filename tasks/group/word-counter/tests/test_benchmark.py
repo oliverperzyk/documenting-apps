@@ -4,6 +4,8 @@ import csv
 import hashlib
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,7 +13,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import Analyze
 import Benchmark as benchmark
+from WordGenerator import WordGenerator
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -25,6 +29,28 @@ class BenchmarkTests(unittest.TestCase):
     def test_wrong_result_keeps_time(self):
         row, _ = self.execute("print('Ilość znalezionych słów: 2; (czas: 42 ns)')")
         self.assertEqual((row["status"], row["actual_words"], row["elapsed"]), ("wrong_result", 2, 42))
+
+    def test_line_terminators_and_stderr(self):
+        line = "Ilość znalezionych słów: 1; (czas: 7 ns)".encode("utf-8")
+        for ending, status in (
+            (b"\n", "valid"),
+            (b"\r\n", "valid"),
+            (b"\r", "invalid_output"),
+            (b"", "invalid_output"),
+            (b"\r\n\r\n", "invalid_output"),
+        ):
+            with self.subTest(ending=ending):
+                row, _ = self.execute(f"import sys; sys.stdout.buffer.write({line + ending!r})")
+                self.assertEqual(row["status"], status)
+        row, _ = self.execute(
+            f"import sys; sys.stdout.buffer.write({line + bytes([10])!r}); print('warning', file=sys.stderr)"
+        )
+        self.assertEqual(row["status"], "invalid_output")
+
+    def test_capture_uses_utf8_under_legacy_environment(self):
+        with patch.dict(os.environ, PYTHONIOENCODING="ascii"):
+            row, _ = self.execute("print('Ilość znalezionych słów: 1; (czas: 7 ns)')")
+        self.assertEqual(row["status"], "valid")
 
     def test_invalid_output(self):
         for output in (
@@ -53,7 +79,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_failed_compilation_removes_old_binary(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            binary = root / "word-counter"
+            binary = root / benchmark.BINARY_NAME
             binary.write_text("old executable")
             with patch.object(
                 benchmark.subprocess,
@@ -61,7 +87,7 @@ class BenchmarkTests(unittest.TestCase):
                 return_value=subprocess.CompletedProcess([], 1, b"", b"compile failed"),
             ):
                 with self.assertRaises(RuntimeError):
-                    benchmark.compile_cpp("c++", binary, root, root / "compilation.log")
+                    benchmark.compile_cpp(benchmark.DEFAULT_COMPILER, binary, root, root / "compilation.log")
             self.assertFalse(binary.exists())
             self.assertIn("compile failed", (root / "compilation.log").read_text())
 
@@ -91,6 +117,87 @@ class BenchmarkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 benchmark.load_datasets(data_dir)
 
+    def test_invalid_manifest_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = self.make_data(Path(directory))
+            manifest_path = data_dir / "manifest.json"
+            original = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for field, value in (("file", "../outside.txt"), ("sha256", True), ("variant", 1), ("size_bytes", True)):
+                with self.subTest(field=field):
+                    entry = dict(original["files"][0], **{field: value})
+                    manifest_path.write_text(json.dumps({"files": [entry]}), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        benchmark.load_datasets(data_dir)
+            entry = dict(original["files"][0], kind="test")
+            manifest_path.write_text(json.dumps({"files": [entry]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "benchmarku"):
+                benchmark.load_datasets(data_dir)
+
+    def test_cli_parity_and_input_errors(self):
+        with tempfile.TemporaryDirectory(prefix="word counter ") as directory:
+            root = Path(directory)
+            binary = root / benchmark.BINARY_NAME
+            benchmark.compile_cpp(benchmark.DEFAULT_COMPILER, binary, benchmark.ROOT, root / "compilation.log")
+            sample = root / "漢😀 sample.txt"
+            commands = ([str(binary)], [sys.executable, "-B", str(benchmark.ROOT / "source/python/main.py")])
+            cases = (
+                *WordGenerator.FIXTURES,
+                ("crlf", b"cat\r\n\r\ndog", 3),
+                ("controls", b"\x00\x0b\x0c\x1a\x7f", 1),
+                ("read_boundary", b"z" * 8192 + b"\tcat", 2),
+            )
+            for name, data, expected in cases:
+                self.assertEqual(len(re.findall(rb"[^ \t\n]+", data)), expected)
+                sample.write_bytes(data)
+                for command in commands:
+                    with self.subTest(case=name, executable=command[0]):
+                        row, diagnostic = benchmark.measure([*command, str(sample)], expected)
+                        self.assertEqual(row["status"], "valid", diagnostic)
+            sample.write_bytes(b"z" * 8192 + b"\xff")
+            for command in commands:
+                for arguments in ([], [str(root)], [str(root / "missing")], [str(sample)], [str(sample), "extra"]):
+                    with self.subTest(arguments=arguments, executable=command[0]):
+                        row, diagnostic = benchmark.measure([*command, *arguments], 0)
+                        self.assertEqual((row["status"], diagnostic["returncode"]), ("runtime_error", 1))
+                        self.assertEqual(diagnostic["stdout"], "")
+                        self.assertTrue(diagnostic["stderr"])
+
+    def test_benchmark_reads_snapshot_and_analysis_verifies_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = argparse.Namespace(
+                data_dir=self.make_data(root),
+                output_dir=root / "results",
+                repetitions=1,
+                compiler=benchmark.DEFAULT_COMPILER,
+            )
+            original = args.data_dir / "sample.txt"
+            compile_cpp = benchmark.compile_cpp
+
+            def edit_original(*values):
+                original.write_bytes(b"Abc\rde")  # Same length and word count.
+                return compile_cpp(*values)
+
+            with (
+                patch.object(benchmark, "compile_cpp", side_effect=edit_original),
+                patch.object(benchmark, "measure", wraps=benchmark.measure) as measure,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(benchmark.run(args), 0)
+            (run_dir,) = args.output_dir.iterdir()
+            snapshot = run_dir / "inputs" / "sample.txt"
+            self.assertEqual(snapshot.read_bytes(), b"Ala\rma")
+            self.assertEqual([call.args[0][-1] for call in measure.call_args_list], [str(snapshot.resolve())] * 2)
+            self.assertEqual(Analyze.provenance(run_dir)["datasets"], [{"data_id": "sample.txt", "matches": True}])
+            metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["compile_command"][-1], str((run_dir / benchmark.BINARY_NAME).resolve()))
+            metadata_path = run_dir / "metadata.json"
+            del metadata["input_snapshot"]
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+            self.assertEqual(
+                Analyze.provenance(run_dir, snapshot.parent)["datasets"], [{"data_id": "sample.txt", "matches": True}]
+            )
+
     def test_rejected_trials_are_saved_and_excluded(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -99,7 +206,7 @@ class BenchmarkTests(unittest.TestCase):
                 data_dir=self.make_data(root, expected=2),
                 output_dir=root / "results",
                 repetitions=2,
-                compiler="c++",
+                compiler=benchmark.DEFAULT_COMPILER,
             )
             with (
                 contextlib.redirect_stdout(io.StringIO()),
@@ -124,7 +231,7 @@ class BenchmarkTests(unittest.TestCase):
                 data_dir=self.make_data(root),
                 output_dir=root / "results",
                 repetitions=1,
-                compiler="c++",
+                compiler=benchmark.DEFAULT_COMPILER,
             )
             with (
                 patch.object(benchmark, "compile_cpp", side_effect=RuntimeError("build failed")),
@@ -144,7 +251,7 @@ class BenchmarkTests(unittest.TestCase):
                 data_dir=self.make_data(root),
                 output_dir=root / "results",
                 repetitions=1,
-                compiler="c++",
+                compiler=benchmark.DEFAULT_COMPILER,
             )
             with (
                 patch.object(benchmark, "measure", side_effect=KeyboardInterrupt),
@@ -155,6 +262,46 @@ class BenchmarkTests(unittest.TestCase):
             (run_dir,) = args.output_dir.iterdir()
             summary = json.loads((run_dir / "summary.json").read_text())
             self.assertEqual((summary["status"], summary["executed"], summary["planned"]), ("interrupted", 0, 2))
+
+    def test_output_path_failure_has_diagnostic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "existing"
+            path.write_bytes(b"keep")
+            args = argparse.Namespace(output_dir=path, repetitions=1, compiler=benchmark.DEFAULT_COMPILER)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(benchmark.run(args), 1)
+            self.assertIn(str(path), stderr.getvalue())
+            self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_optional_cpu_probe_and_finalization_preserve_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = argparse.Namespace(
+                data_dir=self.make_data(root),
+                output_dir=root / "results",
+                repetitions=1,
+                compiler=benchmark.DEFAULT_COMPILER,
+            )
+            write_json = benchmark.write_json
+
+            def fail_summary(path, value):
+                if path.name == "summary.json":
+                    raise OSError("summary unavailable")
+                write_json(path, value)
+
+            with (
+                patch.object(benchmark, "cpu_info", side_effect=OSError("cpu unavailable")),
+                patch.object(benchmark, "compile_cpp", side_effect=RuntimeError("compile failed")),
+                patch.object(benchmark, "write_json", side_effect=fail_summary),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(benchmark.run(args), 1)
+            self.assertIn("compile failed", stderr.getvalue())
+            self.assertIn("summary unavailable", stderr.getvalue())
+            (run_dir,) = args.output_dir.iterdir()
+            metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual((metadata["status"], metadata["cpu"]), ("failed", "unavailable"))
 
 
 if __name__ == "__main__":

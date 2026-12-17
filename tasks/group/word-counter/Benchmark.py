@@ -15,9 +15,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+WINDOWS = os.name == "nt"
+DEFAULT_COMPILER = "g++" if WINDOWS else "c++"
+BINARY_NAME = "word-counter.exe" if WINDOWS else "word-counter"
 FLAGS = ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic"]
+if WINDOWS:
+    FLAGS += ["-municode", "-finput-charset=UTF-8", "-fexec-charset=UTF-8"]
 TIMEOUT = 30
-OUTPUT = re.compile(r"Ilość znalezionych słów: ([0-9]+); \(czas: ([0-9]+) ns\)\n")
+OUTPUT = re.compile(r"Ilość znalezionych słów: ([0-9]+); \(czas: ([0-9]+) ns\)\r?\n")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 FIELDS = [
     "language",
     "data_id",
@@ -61,7 +67,7 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def load_datasets(data_dir):
+def load_datasets(data_dir, snapshot_dir=None):
     """Wczytuje i weryfikuje pliki z manifestów w katalogu danych.
 
     Sprawdza unikalność identyfikatorów, kodowanie ASCII, rozmiar,
@@ -70,6 +76,7 @@ def load_datasets(data_dir):
     Args:
         data_dir: Obiekt Path wskazujący katalog przeszukiwany rekurencyjnie
             w poszukiwaniu plików manifest.json.
+        snapshot_dir: Opcjonalny katalog kopii bajtów użytych do pomiaru.
 
     Returns:
         Lista słowników z metadanymi i ścieżką każdego pliku, sortowana
@@ -83,23 +90,48 @@ def load_datasets(data_dir):
     """
     datasets = []
     seen = set()
+    data_dir = data_dir.resolve()
     manifests = sorted(data_dir.rglob("manifest.json"))
     if not manifests:
         raise ValueError("Nie znaleziono manifestow danych.")
     for manifest_path in manifests:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
+            raise ValueError(f"Niepoprawna lista plików w manifeście: {manifest_path}")
         for entry in manifest["files"]:
-            path = (manifest_path.parent / entry["file"]).resolve()
-            data_id = path.relative_to(data_dir.resolve()).as_posix()
+            if not isinstance(entry, dict) or not isinstance(entry.get("file"), str) or not entry["file"].strip():
+                raise ValueError(f"Niepoprawna nazwa pliku w manifeście: {manifest_path}")
+            relative = Path(entry["file"])
+            if relative.anchor or relative == Path("."):
+                raise ValueError(f"Oczekiwano względnej ścieżki danych: {relative}")
+            path = (manifest_path.parent / relative).resolve()
+            data_id = path.relative_to(data_dir).as_posix()
             if data_id in seen:
                 raise ValueError(f"Powtorzony identyfikator danych: {data_id}")
             seen.add(data_id)
+            kind = entry.get("kind", "benchmark")
+            if kind not in ("benchmark", "test"):
+                raise ValueError(f"Nieznany rodzaj danych: {data_id}")
+            if not isinstance(entry.get("variant"), str) or not entry["variant"].strip():
+                raise ValueError(f"Niepoprawny wariant: {data_id}")
+            if type(entry.get("size_bytes")) is not int or entry["size_bytes"] < 0:
+                raise ValueError(f"Niepoprawny rozmiar danych: {data_id}")
+            if not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"]):
+                raise ValueError(f"Niepoprawny SHA-256: {data_id}")
+            if type(entry.get("expected_words")) is not int or entry["expected_words"] < 0:
+                raise ValueError(f"Niepoprawna oczekiwana liczba słów: {data_id}")
+            if kind == "test":
+                continue
+            if not path.is_file():
+                raise ValueError(f"Brak zwykłego pliku danych: {data_id}")
             data = path.read_bytes()
             data.decode("ascii")
             if len(data) != entry["size_bytes"] or sha256(data) != entry["sha256"]:
                 raise ValueError(f"Niezgodny rozmiar lub SHA-256: {data_id}")
-            if type(entry["expected_words"]) is not int or entry["expected_words"] < 0:
-                raise ValueError(f"Niepoprawna oczekiwana liczba slow: {data_id}")
+            if snapshot_dir is not None:
+                path = snapshot_dir / data_id
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
             datasets.append(
                 {
                     "path": path,
@@ -111,7 +143,7 @@ def load_datasets(data_dir):
                 }
             )
     if not datasets:
-        raise ValueError("Manifesty nie zawieraja plikow.")
+        raise ValueError("Manifesty nie zawierają plików do benchmarku.")
     return sorted(datasets, key=lambda item: (item["size_bytes"], item["data_id"]))
 
 
@@ -150,7 +182,9 @@ def measure(command, expected, timeout=TIMEOUT):
     row = {"elapsed": "", "actual_words": "", "status": "runtime_error", "reason": ""}
     diagnostic = {"stdout": "", "stderr": ""}
     try:
-        process = subprocess.run(command, capture_output=True, timeout=timeout)
+        process = subprocess.run(
+            command, capture_output=True, timeout=timeout, env={**os.environ, "PYTHONIOENCODING": "utf-8"}
+        )
         diagnostic = {
             "stdout": as_text(process.stdout),
             "stderr": as_text(process.stderr),
@@ -178,6 +212,11 @@ def measure(command, expected, timeout=TIMEOUT):
     return row, diagnostic
 
 
+def compile_command(compiler, binary):
+    """Zwraca polecenie kompilacji używane także w metadanych."""
+    return [compiler, *FLAGS, "source/cpp/main.cpp", "-o", str(binary.absolute())]
+
+
 def compile_cpp(compiler, binary, root, log):
     """Kompiluje licznik C++17 i zapisuje wyjście kompilatora.
 
@@ -197,7 +236,7 @@ def compile_cpp(compiler, binary, root, log):
             limit czasu albo nie powstanie plik wykonywalny.
         OSError: Gdy nie można usunąć starego pliku lub zapisać dziennika.
     """
-    command = [compiler, *FLAGS, "source/cpp/main.cpp", "-o", os.path.relpath(binary, root)]
+    command = compile_command(compiler, binary)
     # Never reuse an output, even if this helper is called outside a fresh run.
     binary.unlink(missing_ok=True)
     try:
@@ -225,26 +264,28 @@ def version(command):
         subprocess.CalledProcessError: Gdy program zwraca kod różny od zera.
         subprocess.TimeoutExpired: Gdy polecenie przekracza limit czasu.
     """
-    result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT, check=True)
-    return result.stdout.strip()
+    result = subprocess.run(command, capture_output=True, timeout=TIMEOUT, check=True)
+    return as_text(result.stdout).strip()
 
 
 def cpu_info():
-    """Zwraca nazwę procesora lub napis 'unavailable'.
-
-    Raises:
-        OSError: Gdy istniejącego pliku /proc/cpuinfo nie można odczytać.
-    """
+    """Zwraca nazwę procesora lub napis 'unavailable'."""
     if sys.platform == "darwin":
         try:
             return version(["sysctl", "-n", "machdep.cpu.brand_string"])
         except (OSError, subprocess.SubprocessError):
             pass
-    if Path("/proc/cpuinfo").is_file():
-        for line in Path("/proc/cpuinfo").read_text().splitlines():
-            if line.startswith("model name"):
-                return line.partition(":")[2].strip()
-    return platform.processor() or "unavailable"
+    if sys.platform.startswith("linux"):
+        try:
+            for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+                if line.startswith(("model name", "Hardware")):
+                    return line.partition(":")[2].strip()
+        except (OSError, UnicodeError):
+            pass
+    try:
+        return platform.processor() or "unavailable"
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
 
 
 def summarize(datasets, repetitions, counts, status, error=""):
@@ -265,7 +306,7 @@ def summarize(datasets, repetitions, counts, status, error=""):
     pairs = []
     for data in datasets:
         for language in ("cpp", "python"):
-            totals = counts[(data["data_id"], language)]
+            totals = counts.get((data["data_id"], language), {"executed": 0, "valid": 0, "rejected": 0})
             pairs.append({"data_id": data["data_id"], "language": language, "planned": repetitions, **totals})
     return {
         "status": status,
@@ -296,16 +337,8 @@ def run(args, root=ROOT):
         Kod 0 po kompletnym przebiegu bez odrzuceń, 1 przy odrzuceniach lub
         obsłużonym błędzie albo 130 po obsłużonym przerwaniu.
 
-    Raises:
-        OSError: Gdy nie można przygotować katalogu przebiegu lub zapisać
-            jego końcowych metadanych albo podsumowania.
     """
-    output_dir = args.output_dir.resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:10]
-    run_dir = output_dir / run_id
-    run_dir.mkdir(exist_ok=False)
-    print(f"Katalog przebiegu: {run_dir}", flush=True)
+    run_dir = None
     metadata = {
         "started_at_utc": timestamp(),
         "status": "running",
@@ -315,40 +348,47 @@ def run(args, root=ROOT):
         "unit": "ns",
         "order": "per file: odd trial cpp/python, even trial python/cpp; sequential fresh processes",
         "measurement": "algorithm and word-count result only; excludes process startup and IO",
-        "system": platform.platform(),
-        "architecture": platform.machine(),
-        "cpu": cpu_info(),
         "logical_cpus": os.cpu_count(),
         "python_version": sys.version,
         "python_executable": sys.executable,
-        "compiler": args.compiler,
         "compiler_flags": FLAGS,
     }
     datasets, counts = [], {}
     status, error = "failed", ""
     exit_code = 1
     try:
+        output_dir = args.output_dir.resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:10]
+        candidate = output_dir / run_id
+        candidate.mkdir(exist_ok=False)
+        run_dir = candidate
+        print(f"Katalog przebiegu: {run_dir}", flush=True)
+
+        try:
+            cpu = cpu_info()
+        except (OSError, subprocess.SubprocessError):
+            cpu = "unavailable"
+        compiler = args.compiler
+        if os.path.dirname(compiler):
+            compiler = str(Path(compiler).absolute())
+        metadata.update(system=platform.platform(), architecture=platform.machine(), cpu=cpu, compiler=compiler)
         write_json(run_dir / "metadata.json", metadata)
-        datasets = load_datasets(args.data_dir)
+        datasets = load_datasets(args.data_dir, run_dir / "inputs")
         counts = {
             (data["data_id"], language): {"executed": 0, "valid": 0, "rejected": 0}
             for data in datasets
             for language in ("cpp", "python")
         }
+        metadata["input_snapshot"] = "inputs"
         metadata["datasets"] = [{k: v for k, v in data.items() if k != "path"} for data in datasets]
         sources = ["source/cpp/main.cpp", "source/python/main.py", Path(__file__).name]
         metadata["source_sha256"] = {name: sha256((root / name).read_bytes()) for name in sources}
-        binary = run_dir / "word-counter"
-        metadata["compile_command"] = [
-            args.compiler,
-            *FLAGS,
-            "source/cpp/main.cpp",
-            "-o",
-            os.path.relpath(binary, root),
-        ]
+        binary = run_dir / BINARY_NAME
+        metadata["compile_command"] = compile_command(compiler, binary)
         write_json(run_dir / "metadata.json", metadata)
-        compile_cpp(args.compiler, binary, root, run_dir / "compilation.log")
-        metadata["compiler_version"] = version([args.compiler, "--version"])
+        compile_cpp(compiler, binary, root, run_dir / "compilation.log")
+        metadata["compiler_version"] = version([compiler, "--version"])
         cpp_clock = json.loads(version([str(binary), "--clock-info"]))
         python_clock = vars(time.get_clock_info("perf_counter"))
         if not cpp_clock["monotonic"] or not python_clock["monotonic"]:
@@ -407,11 +447,26 @@ def run(args, root=ROOT):
         subprocess.SubprocessError,
     ) as exception:
         error = str(exception)
-    finally:
-        metadata.update(status=status, error=error, finished_at_utc=timestamp())
-        write_json(run_dir / "metadata.json", metadata)
-        summary = summarize(datasets, args.repetitions, counts, status, error)
-        write_json(run_dir / "summary.json", summary)
+    metadata.update(status=status, error=error, finished_at_utc=timestamp())
+    summary = summarize(datasets, args.repetitions, counts, status, error)
+    if run_dir is not None:
+        try:
+            write_json(run_dir / "metadata.json", metadata)
+            write_json(run_dir / "summary.json", summary)
+        except (OSError, KeyboardInterrupt) as exception:
+            if isinstance(exception, KeyboardInterrupt):
+                status, exit_code, detail = "interrupted", 130, "Przerwano przebieg."
+            else:
+                status, exit_code = ("interrupted", 130) if exit_code == 130 else ("failed", 1)
+                detail = f"Nie udało się zapisać końcowych wyników: {exception}"
+            error = f"{error}\n{detail}" if error else detail
+            metadata.update(status=status, error=error)
+            summary.update(status=status, error=error)
+            for name, payload in (("metadata.json", metadata), ("summary.json", summary)):
+                try:
+                    write_json(run_dir / name, payload)
+                except (OSError, KeyboardInterrupt):
+                    pass
     if error:
         print(error, file=sys.stderr)
     print(f"Status: {status}; poprawne: {summary['valid']}/{summary['planned']}", flush=True)
@@ -452,7 +507,7 @@ def main():
     parser.add_argument("--repetitions", type=positive_int, default=30)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "results")
-    parser.add_argument("--compiler", default="c++", help="Executable name or path, without flags")
+    parser.add_argument("--compiler", default=DEFAULT_COMPILER, help="Executable name or path, without flags")
     return run(parser.parse_args())
 
 
