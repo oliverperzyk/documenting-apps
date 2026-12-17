@@ -447,6 +447,8 @@ def run(args, root=ROOT):
         subprocess.SubprocessError,
     ) as exception:
         error = str(exception)
+        if run_dir is None:
+            error = f"Nie udało się przygotować katalogu wyników {args.output_dir}: {error}"
     metadata.update(status=status, error=error, finished_at_utc=timestamp())
     summary = summarize(datasets, args.repetitions, counts, status, error)
     if run_dir is not None:

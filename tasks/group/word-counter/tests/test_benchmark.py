@@ -273,6 +273,23 @@ class BenchmarkTests(unittest.TestCase):
             self.assertIn(str(path), stderr.getvalue())
             self.assertEqual(path.read_bytes(), b"keep")
 
+    def test_output_path_failure_reports_supplied_alias(self):
+        with tempfile.TemporaryDirectory() as directory:
+            requested = Path(directory) / "alias" / "existing"
+            resolved = Path(directory) / "expanded" / "existing"
+            resolved.parent.mkdir()
+            resolved.write_bytes(b"keep")
+            args = argparse.Namespace(output_dir=requested, repetitions=1, compiler=benchmark.DEFAULT_COMPILER)
+            with (
+                patch.object(Path, "resolve", return_value=resolved),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(benchmark.run(args), 1)
+            self.assertIn(str(requested), stderr.getvalue())
+            self.assertIn(resolved.parent.name, stderr.getvalue())
+            self.assertEqual(resolved.read_bytes(), b"keep")
+
     def test_optional_cpu_probe_and_finalization_preserve_error(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
